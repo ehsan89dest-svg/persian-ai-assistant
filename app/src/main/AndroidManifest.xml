@@ -3,9 +3,18 @@
 
     <application
         android:label="دستیار هوشمند فارسی"
-        android:allowBackup="true"
+        android:theme="@android:style/Theme.Material.NoActionBar"
         android:supportsRtl="true">
 
-    </application>
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
 
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+
+        </activity>
+    </application>
 </manifest>
