@@ -2,6 +2,7 @@ package ir.persianassistant
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
+import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -9,19 +10,26 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
 /**
- * Assisted message workflow for Bale.
+ * Bale helper:
+ * 1) Opens Bale and searches for the exact requested contact automatically.
+ * 2) Selects only one unique exact result.
+ * 3) Prepares the text in the message field.
+ * 4) Requires the user to review and approve before clicking Send once.
  *
- * The user chooses the exact conversation inside Bale. This service only
- * prepares the message, returns to the assistant for explicit approval, and
- * clicks Send once after approval. It never guesses between same-name contacts.
+ * It stops rather than guessing whenever the UI or recipient is ambiguous.
  */
 class VirtualHand : AccessibilityService() {
-    enum class Stage { IDLE, WAITING_FOR_CHAT, REVIEW, SENDING, VERIFYING }
+    enum class Stage {
+        IDLE, WAITING_SEARCH, WAITING_SEARCH_FIELD, WAITING_RESULT,
+        WAITING_COMPOSER, REVIEW, SENDING, VERIFYING
+    }
 
     companion object {
         private const val BALE_PACKAGE = "ir.nasim"
+
         @Volatile var instance: VirtualHand? = null
             private set
+
         private val main = Handler(Looper.getMainLooper())
 
         fun isEnabled(): Boolean = instance != null
@@ -62,7 +70,12 @@ class VirtualHand : AccessibilityService() {
 
     private val timeout = Runnable {
         when (stage) {
-            Stage.WAITING_FOR_CHAT -> finish("زمان انتخاب گفتگو تمام شد؛ پیامی ارسال نشد.")
+            Stage.WAITING_SEARCH, Stage.WAITING_SEARCH_FIELD ->
+                finish("کادر جست‌وجوی بله پیدا نشد؛ پیام ارسال نشد.")
+            Stage.WAITING_RESULT ->
+                finish("مخاطب دقیق و یکتا پیدا نشد؛ پیام ارسال نشد.")
+            Stage.WAITING_COMPOSER ->
+                finish("گفتگو باز شد اما کادر پیام مطمئن پیدا نشد؛ متن ارسال نشد.")
             Stage.REVIEW -> finish("زمان تأیید تمام شد؛ پیش‌نویس ارسال نشد.")
             Stage.SENDING, Stage.VERIFYING ->
                 finish("وضعیت ارسال قطعی نیست؛ برای جلوگیری از پیام تکراری، دوباره ارسال نکردم. بله را بررسی کن.")
@@ -76,10 +89,10 @@ class VirtualHand : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        val packageName = event?.packageName?.toString() ?: return
-        if (packageName != BALE_PACKAGE) return
+        if (event?.packageName?.toString() != BALE_PACKAGE) return
         when (stage) {
-            Stage.WAITING_FOR_CHAT -> scheduleScan()
+            Stage.WAITING_SEARCH, Stage.WAITING_SEARCH_FIELD,
+            Stage.WAITING_RESULT, Stage.WAITING_COMPOSER -> scheduleScan()
             Stage.SENDING -> scheduleSend()
             Stage.VERIFYING -> scheduleVerify()
             else -> Unit
@@ -160,11 +173,11 @@ class VirtualHand : AccessibilityService() {
         expectedPerson = person.trim()
         messageBody = body.trim()
         callback = cb
-        stage = Stage.WAITING_FOR_CHAT
+        stage = Stage.WAITING_SEARCH
         sendClicked = false
-        expiresAt = SystemClock.elapsedRealtime() + 180_000L
+        expiresAt = SystemClock.elapsedRealtime() + 90_000L
         handler.removeCallbacks(timeout)
-        handler.postDelayed(timeout, 180_000L)
+        handler.postDelayed(timeout, 90_000L)
 
         val launchIntent = packageManager.getLaunchIntentForPackage(BALE_PACKAGE)
         if (launchIntent == null) {
@@ -173,30 +186,111 @@ class VirtualHand : AccessibilityService() {
         }
         try {
             startActivity(launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            notify("بله باز شد. گفتگو با «$expectedPerson» را خودت انتخاب و باز کن؛ دست مجازی نام مخاطب را حدس نمی‌زند.")
+            notify("بله باز شد؛ دست مجازی در حال جست‌وجوی مخاطب «$expectedPerson» است.")
+            handler.postDelayed({ scheduleScan() }, 900L)
         } catch (_: Exception) {
             finish("بازکردن بله ممکن نشد.")
         }
     }
 
     private fun scheduleScan() {
-        if (scanQueued || stage != Stage.WAITING_FOR_CHAT) return
+        if (scanQueued || stage !in listOf(
+                Stage.WAITING_SEARCH, Stage.WAITING_SEARCH_FIELD,
+                Stage.WAITING_RESULT, Stage.WAITING_COMPOSER
+            )) return
         scanQueued = true
         handler.postDelayed({
             scanQueued = false
-            inspectChatAndPrepare()
-        }, 450L)
+            inspectCurrentPage()
+        }, 400L)
     }
 
-    private fun inspectChatAndPrepare() {
-        if (stage != Stage.WAITING_FOR_CHAT) return
+    private fun inspectCurrentPage() {
+        if (stage !in listOf(
+                Stage.WAITING_SEARCH, Stage.WAITING_SEARCH_FIELD,
+                Stage.WAITING_RESULT, Stage.WAITING_COMPOSER
+            )) return
+
         if (SystemClock.elapsedRealtime() >= expiresAt) {
-            finish("زمان انتخاب گفتگو تمام شد؛ پیامی ارسال نشد.")
+            timeout.run()
             return
         }
         val root = rootInActiveWindow ?: return
         if (root.packageName?.toString() != BALE_PACKAGE) return
 
+        when (stage) {
+            Stage.WAITING_SEARCH -> {
+                val searchEditor = findSearchEditor(root)
+                if (searchEditor != null) {
+                    stage = Stage.WAITING_SEARCH_FIELD
+                    enterSearchQuery(searchEditor)
+                    return
+                }
+                val searchButton = findSearchButton(root)
+                if (searchButton != null && click(searchButton)) {
+                    stage = Stage.WAITING_SEARCH_FIELD
+                    scheduleScan()
+                }
+            }
+            Stage.WAITING_SEARCH_FIELD -> {
+                val editor = findSearchEditor(root) ?: return
+                enterSearchQuery(editor)
+            }
+            Stage.WAITING_RESULT -> selectExactContact(root)
+            Stage.WAITING_COMPOSER -> prepareMessage(root)
+            else -> Unit
+        }
+    }
+
+    private fun enterSearchQuery(editor: AccessibilityNodeInfo) {
+        if (!editor.isEnabled || !editor.isEditable) return
+        val oldQuery = editor.text?.toString().orEmpty()
+        if (oldQuery != expectedPerson && !setText(editor, expectedPerson)) {
+            finish("نوشتن نام مخاطب در جست‌وجوی بله ممکن نشد.")
+            return
+        }
+        val refreshed = rootInActiveWindow ?: return
+        val freshEditor = findSearchEditor(refreshed)
+        if (freshEditor?.text?.toString() != expectedPerson) return
+        stage = Stage.WAITING_RESULT
+        expiresAt = SystemClock.elapsedRealtime() + 30_000L
+        handler.removeCallbacks(timeout)
+        handler.postDelayed(timeout, 30_000L)
+        notify("در حال یافتن نتیجهٔ دقیق برای «$expectedPerson»...")
+    }
+
+    private fun selectExactContact(root: AccessibilityNodeInfo) {
+        val matches = LinkedHashMap<String, AccessibilityNodeInfo>()
+        for (node in allNodes(root)) {
+            if (!node.isVisibleToUser || node.isEditable || looksLikeSearch(node)) continue
+            val textMatches = normalize(node.text?.toString().orEmpty()) == normalize(expectedPerson)
+            val descriptionMatches = normalize(node.contentDescription?.toString().orEmpty()) == normalize(expectedPerson)
+            if (!textMatches && !descriptionMatches) continue
+            val row = clickableAncestor(node) ?: continue
+            val bounds = Rect().also { row.getBoundsInScreen(it) }
+            val key = bounds.toShortString() + "|" + row.viewIdResourceName.orEmpty()
+            matches[key] = row
+        }
+
+        when {
+            matches.isEmpty() -> return
+            matches.size > 1 -> finish("چند مخاطب با نام دقیق «$expectedPerson» پیدا شد؛ برای جلوگیری از انتخاب اشتباه، عملیات متوقف شد. نام خانوادگی یا شناسهٔ دقیق‌تری لازم است.")
+            else -> {
+                val selected = matches.values.first()
+                if (!click(selected)) {
+                    finish("مخاطب پیدا شد اما بازکردن گفتگوی او ممکن نشد.")
+                    return
+                }
+                stage = Stage.WAITING_COMPOSER
+                expiresAt = SystemClock.elapsedRealtime() + 25_000L
+                handler.removeCallbacks(timeout)
+                handler.postDelayed(timeout, 25_000L)
+                notify("مخاطب دقیق پیدا و انتخاب شد؛ در حال آماده‌کردن پیام...")
+            }
+        }
+    }
+
+    private fun prepareMessage(root: AccessibilityNodeInfo) {
         val editor = findComposer(root) ?: return
         if (!editor.isEnabled || !editor.isEditable) return
         val existing = editor.text?.toString().orEmpty()
@@ -222,7 +316,7 @@ class VirtualHand : AccessibilityService() {
         handler.removeCallbacks(timeout)
         handler.postDelayed(timeout, 60_000L)
         returnToAssistant(
-            "پیام آماده بازبینی است. در بله گفتگوی «$expectedPerson» را خودت انتخاب کرده‌ای؛ نام مخاطب را بررسی کن. متن هنوز ارسال نشده است:\n$messageBody"
+            "مخاطب «$expectedPerson» به‌صورت خودکار پیدا و انتخاب شد. پیام آماده بازبینی است؛ هنوز ارسال نشده است:\n$messageBody"
         )
     }
 
@@ -272,8 +366,6 @@ class VirtualHand : AccessibilityService() {
             finish("دکمه ارسال به‌طور مطمئن شناسایی نشد؛ پیام ارسال نشد.")
             return
         }
-
-        // Never retry a click. A timeout is reported as uncertain, not resent.
         sendClicked = true
         stage = Stage.VERIFYING
         expiresAt = SystemClock.elapsedRealtime() + 10_000L
@@ -305,6 +397,31 @@ class VirtualHand : AccessibilityService() {
         }
     }
 
+    private fun findSearchButton(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val matches = allNodes(root).filter { node ->
+            if (!node.isVisibleToUser || !node.isEnabled || node.isEditable) return@filter false
+            val label = listOfNotNull(
+                node.text?.toString(), node.contentDescription?.toString(),
+                node.viewIdResourceName
+            ).joinToString(" ").lowercase()
+            node.isClickable && (label.contains("جست") || label.contains("search"))
+        }
+        val unique = matches.mapNotNull { clickableAncestor(it) }.distinctBy { nodeKey(it) }
+        return if (unique.size == 1) unique.first() else null
+    }
+
+    private fun findSearchEditor(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val matches = allNodes(root).filter { node ->
+            if (!node.isVisibleToUser || !node.isEnabled || !node.isEditable) return@filter false
+            val id = node.viewIdResourceName.orEmpty().lowercase()
+            val hint = node.hintText?.toString().orEmpty().lowercase()
+            val label = node.contentDescription?.toString().orEmpty().lowercase()
+            id.contains("search") || hint.contains("جست") || hint.contains("search") ||
+                label.contains("جست") || label.contains("search")
+        }
+        return if (matches.size == 1) matches.first() else null
+    }
+
     private fun findComposer(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         val nodes = allNodes(root)
         val sendAvailable = nodes.any { isSendControl(it) }
@@ -312,7 +429,6 @@ class VirtualHand : AccessibilityService() {
             node.isVisibleToUser && node.isEnabled && node.isEditable &&
                 !looksLikeSearch(node)
         }
-        // Prefer fields explicitly identified as message composers.
         val explicit = candidates.filter { node ->
             val id = node.viewIdResourceName.orEmpty().lowercase()
             val hint = node.hintText?.toString().orEmpty()
@@ -337,20 +453,37 @@ class VirtualHand : AccessibilityService() {
     }
 
     private fun findSendButton(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        val matches = allNodes(root).filter { it.isVisibleToUser && isSendControl(it) && it.isEnabled }
-        return if (matches.size == 1) matches.first() else null
+        val matches = allNodes(root).filter {
+            it.isVisibleToUser && isSendControl(it) && it.isEnabled
+        }
+        val unique = matches.mapNotNull { clickableAncestor(it) }.distinctBy { nodeKey(it) }
+        return if (unique.size == 1) unique.first() else null
     }
 
     private fun isSendControl(node: AccessibilityNodeInfo): Boolean {
         val label = listOfNotNull(
-            node.text?.toString(),
-            node.contentDescription?.toString(),
+            node.text?.toString(), node.contentDescription?.toString(),
             node.viewIdResourceName
         ).joinToString(" ").lowercase()
         return node.isClickable && (
             label.contains("ارسال") || label.contains("send_message") ||
                 label.contains("btn_send") || label.contains("sendbutton")
         )
+    }
+
+    private fun clickableAncestor(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        var current: AccessibilityNodeInfo? = node
+        repeat(7) {
+            val item = current ?: return null
+            if (item.isVisibleToUser && item.isEnabled && item.isClickable) return item
+            current = item.parent
+        }
+        return null
+    }
+
+    private fun nodeKey(node: AccessibilityNodeInfo): String {
+        val bounds = Rect().also { node.getBoundsInScreen(it) }
+        return bounds.toShortString() + "|" + node.viewIdResourceName.orEmpty()
     }
 
     private fun allNodes(root: AccessibilityNodeInfo): List<AccessibilityNodeInfo> {
@@ -369,7 +502,7 @@ class VirtualHand : AccessibilityService() {
 
     private fun click(node: AccessibilityNodeInfo): Boolean {
         var current: AccessibilityNodeInfo? = node
-        repeat(6) {
+        repeat(7) {
             val item = current ?: return false
             if (item.isEnabled && item.isClickable &&
                 item.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
@@ -390,7 +523,8 @@ class VirtualHand : AccessibilityService() {
         )
 
     private fun normalize(value: String): String =
-        value.replace('ي', 'ی').replace('ك', 'ک').trim().lowercase()
+        value.replace('ي', 'ی').replace('ك', 'ک')
+            .replace("ۀ", "ه").replace("ة", "ه").trim().lowercase()
 
     private fun returnToAssistant(result: String) {
         try {
