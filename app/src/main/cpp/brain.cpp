@@ -147,7 +147,7 @@ Java_ir_persianassistant_LocalBrain_nativeReply(
 
         constexpr int max_output_tokens = 384;
         for (int index = 0; index < max_output_tokens; ++index) {
-            const llama_token token = llama_sampler_sample(sampler, context, -1);
+            llama_token token = llama_sampler_sample(sampler, context, -1);
             if (llama_vocab_is_eog(vocab, token)) break;
 
             char piece[512];
