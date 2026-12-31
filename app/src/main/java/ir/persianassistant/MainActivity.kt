@@ -16,6 +16,7 @@ import android.speech.RecognitionListener
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.view.Gravity
 import android.view.View
 import android.graphics.Canvas
@@ -41,6 +42,8 @@ class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private var listening = false
     private var listeningNow = false
+    private var oneShot = false
+    @Volatile private var speaking = false
     private var awake = false
     private val prefs by lazy { getSharedPreferences("assistant", MODE_PRIVATE) }
     private val messages = mutableListOf<String>()
@@ -57,11 +60,25 @@ class MainActivity : Activity() {
             if (result == TextToSpeech.SUCCESS) {
                 voiceReady = tts?.setLanguage(Locale.forLanguageTag("fa-IR"))?.let { it >= 0 } == true
                 if (!setupVisible) status.text = if (voiceReady) "آماده" else "موتور گفتار فارسی در دسترس نیست"
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(id: String?) { speaking = true }
+                    override fun onDone(id: String?) { resumeVoice() }
+                    @Deprecated("Platform callback")
+                    override fun onError(id: String?) { resumeVoice() }
+                })
             }
         }
         if (prefs.getBoolean("setup", false)) showChat() else showSetup()
     }
 
+    private fun resumeVoice() { speaking = false; handler.post { if (listening) restartListening() } }
+    private fun speakReply(reply: String) {
+        if (!voiceReady) { if (listening) handler.postDelayed({ restartListening() }, 500); return }
+        speaking = true
+        try { recognizer?.cancel() } catch (_: Exception) {}
+        listeningNow = false
+        if (tts?.speak(reply, TextToSpeech.QUEUE_FLUSH, null, "reply") == TextToSpeech.ERROR) resumeVoice()
+    }
     private fun surface(color: Int, radius: Float = 28f) = GradientDrawable().apply { setColor(color); cornerRadius = radius }
     private inner class Orb : View(this@MainActivity) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -220,8 +237,7 @@ class MainActivity : Activity() {
         }
         addMessage("دستیار: $reply")
         status.text = "پاسخ محلی"
-        if (voiceReady) { recognizer?.cancel(); listeningNow = false; tts?.speak(reply, TextToSpeech.QUEUE_FLUSH, null, "reply") }
-        if (listening) handler.postDelayed({ restartListening() }, if (voiceReady) 3500 else 500)
+        speakReply(reply)
     }
 
     private fun runSequence(command: String) {
@@ -245,11 +261,13 @@ class MainActivity : Activity() {
                 conn.connectTimeout = 15000; conn.readTimeout = 30000
                 conn.setRequestProperty("Content-Type", "application/json")
                 conn.doOutput = true
-                conn.outputStream.bufferedWriter().use { it.write(JSONObject().put("message", text).toString()) }
+                val context = messages.dropLast(1).takeLast(12).joinToString("\\n").takeLast(8000)
+                val instruction = "تو دستیار فارسی هستی. به فارسی طبیعی پاسخ بده، در صورت ندانستن صادق باش. تاریخچه فقط زمینه است.\\n" + context + "\\nکاربر: " + text
+                conn.outputStream.bufferedWriter().use { it.write(JSONObject().put("message", instruction).toString()) }
                 if (conn.responseCode !in 200..299) throw IllegalStateException("HTTP " + conn.responseCode)
                 val reply = JSONObject(conn.inputStream.bufferedReader().use { it.readText() }).optString("reply").take(10000)
                 if (reply.isBlank()) throw IllegalStateException("پاسخ خالی")
-                runOnUiThread { if (!isFinishing) { addMessage("دستیار: " + reply); status.text = "پاسخ سرویس"; if (voiceReady) tts?.speak(reply, TextToSpeech.QUEUE_FLUSH, null, "reply") } }
+                runOnUiThread { if (!isFinishing) { addMessage("دستیار: " + reply); status.text = "پاسخ سرویس"; speakReply(reply) } }
             } catch (e: Exception) {
                 runOnUiThread { if (!isFinishing) status.text = "خطای سرویس: " + (e.message ?: "نامشخص") }
             } finally { conn?.disconnect() }
@@ -257,20 +275,9 @@ class MainActivity : Activity() {
     }
 
     private fun listen() {
-        if (!granted(Manifest.permission.RECORD_AUDIO)) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 3); return
-        }
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "fa-IR")
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "فرمان فارسی خود را بگویید")
-        }
-        try {
-            status.text = "در انتظار گفتار"
-            startActivityForResult(intent, voiceRequest)
-        } catch (e: Exception) {
-            status.text = "سرویس تشخیص گفتار در دسترس نیست"
-        }
+        if (listening) { status.text = "گوش‌دادن پیوسته فعال است"; return }
+        oneShot = true
+        startContinuous()
     }
 
     @Deprecated("Platform recognition activity result")
@@ -335,8 +342,13 @@ class MainActivity : Activity() {
                 override fun onResults(results: Bundle?) {
                     listeningNow = false
                     val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-                    if (text.isNotBlank()) handleContinuous(text)
-                    if (listening) handler.postDelayed({ restartListening() }, 4500)
+                    if (oneShot) {
+                        oneShot = false; stopContinuous()
+                        if (text.isNotBlank()) { input.setText(text); send() } else status.text = "گفتار دریافت نشد"
+                    } else {
+                        if (text.isNotBlank()) handleContinuous(text)
+                        if (listening) handler.postDelayed({ restartListening() }, 4500)
+                    }
                 }
             })
         }
@@ -354,7 +366,7 @@ class MainActivity : Activity() {
         }
     }
     private fun restartListening() {
-        if (!listening || listeningNow) return
+        if (!listening || listeningNow || speaking) return
         try {
             listeningNow = true
             recognizer?.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -366,7 +378,7 @@ class MainActivity : Activity() {
         }
     }
     private fun stopContinuous() {
-        listening = false; listeningNow = false; awake = false
+        listening = false; listeningNow = false; awake = false; oneShot = false
         
         try { recognizer?.cancel(); recognizer?.destroy() } catch (_: Exception) {}
         recognizer = null
