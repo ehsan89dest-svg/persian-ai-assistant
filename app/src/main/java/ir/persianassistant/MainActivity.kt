@@ -302,9 +302,11 @@ class MainActivity : Activity() {
         }
         status.text = "بله باز می‌شود؛ دست مجازی مخاطب را خودکار جست‌وجو می‌کند..."
         if (!VirtualHand.message(person, body) { result ->
+            prefs.edit().putString("pending_hand_result", result).apply()
             if (!isFinishing && !isDestroyed) {
                 status.text = result
                 addMessage("دست مجازی: " + result)
+                prefs.edit().remove("pending_hand_result").apply()
                 if (result.startsWith("مخاطب «") || result.startsWith("پیام آماده بازبینی است")) {
                     android.app.AlertDialog.Builder(this)
                         .setTitle("بازبینی پیش از ارسال")
@@ -319,6 +321,12 @@ class MainActivity : Activity() {
                         .setOnCancelListener { VirtualHand.stop() }
                         .show()
                 }
+            } else {
+                try {
+                    startActivity(Intent(this, MainActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    })
+                } catch (_: Exception) {}
             }
         }) {
             status.text = "ابتدا دست مجازی را در تنظیمات دسترس‌پذیری فعال کن."
