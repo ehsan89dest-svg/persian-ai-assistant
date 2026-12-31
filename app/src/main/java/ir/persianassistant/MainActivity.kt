@@ -235,6 +235,8 @@ class MainActivity : Activity() {
         addMessage("شما: $text")
         input.text.clear()
         val normalized = text.replace("ي", "ی").replace("ك", "ک")
+        if (normalized == "بس کن" || normalized == "توقف دست مجازی") { status.text = if (VirtualHand.stop()) "درخواست توقف ثبت شد" else "دست مجازی فعال نیست"; return }
+        if (normalized.contains("بله") && (normalized.contains("پیام") || normalized.contains("بگو"))) { handMessage(normalized); return }
         if (normalized.contains(" سپس ")) { runSequence(normalized); return }
         if (!normalized.startsWith("باز کن ") && !normalized.endsWith(" را باز کن") && !normalized.startsWith("توقف گوش")) { requestLocal(text); return }
         val reply = when {
@@ -248,6 +250,30 @@ class MainActivity : Activity() {
         addMessage("دستیار: $reply")
         status.text = "پاسخ محلی"
         speakReply(reply)
+    }
+
+    private fun handMessage(command: String) {
+        val match = Regex("(?:به|برای)\\\\s+(.+?)\\\\s+(?:در|توی)\\\\s+بله.*?(?:بگو|بنویس)\\\\s+(.+)").find(command)
+            ?: Regex("(?:برو\\\\s+)?(?:به|برای)\\\\s+(.+?)\\\\s+(?:در|توی)\\\\s+بله\\\\s+پیام\\\\s+بفرست[:،]?\\\\s+(.+)").find(command)
+        if (match == null) { status.text = "مثال: به علی در بله بگو سلام"; return }
+        val person = match.groupValues[1].trim()
+        val body = match.groupValues[2].trim().trim('"','«','»')
+        status.text = "دست مجازی در حال آماده‌سازی پیام..."
+        if (!VirtualHand.message(person, body) { result ->
+            if (!isFinishing && !isDestroyed) {
+                status.text = result
+                addMessage("دست مجازی: " + result)
+                if (result.startsWith("پیام برای")) {
+                    android.app.AlertDialog.Builder(this).setTitle("تأیید ارسال")
+                        .setMessage(result).setNegativeButton("لغو") { _, _ -> VirtualHand.stop() }
+                        .setPositiveButton("ارسال") { _, _ -> VirtualHand.confirm() }
+                        .setOnCancelListener { VirtualHand.stop() }.show()
+                }
+            }
+        }) {
+            status.text = "ابتدا دست مجازی را در تنظیمات دسترس‌پذیری فعال کنید"
+            startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
     }
 
     private fun runSequence(command: String) {
