@@ -300,7 +300,7 @@ class MainActivity : Activity() {
             status.text = "نام مخاطب و متن پیام را کامل بگو."
             return
         }
-        status.text = "در حال بازکردن بله؛ گفتگو را خودت انتخاب کن..."
+        status.text = "بله باز می‌شود؛ دست مجازی مخاطب را خودکار جست‌وجو می‌کند..."
         if (!VirtualHand.message(person, body) { result ->
             if (!isFinishing && !isDestroyed) {
                 status.text = result
