@@ -5,6 +5,7 @@ import android.app.Activity
 import android.media.projection.MediaProjectionManager
 import org.json.JSONObject
 import java.net.URL
+import java.io.File
 import javax.net.ssl.HttpsURLConnection
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -52,6 +53,9 @@ class MainActivity : Activity() {
     private var preview: ImageView? = null
     private var endpoint: EditText? = null
     private var frameTask: Runnable? = null
+    private val modelFile by lazy { File(filesDir, "persian-brain.gguf") }
+    private var importingModel = false
+    private var localBusy = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -179,9 +183,16 @@ class MainActivity : Activity() {
         scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
     }
     private fun tools() {
-        val items=arrayOf("مرورگر داخلی","شروع گوش‌دادن پیوسته","توقف گوش‌دادن","تنظیم سرویس هوش مصنوعی","نمایش صفحه","توقف نمایش صفحه","پاک‌کردن تاریخچه","مجوزها","اشتراک متن")
+        val items=arrayOf("نصب مغز آفلاین (GGUF)","مرورگر داخلی","شروع گوش‌دادن پیوسته","توقف گوش‌دادن","تنظیم سرویس هوش مصنوعی","نمایش صفحه","توقف نمایش صفحه","پاک‌کردن تاریخچه","مجوزها","اشتراک متن")
         android.app.AlertDialog.Builder(this).setTitle("ابزارها و تنظیمات").setItems(items) { _, i ->
             when(i) {
+                0 -> importModel()
+                else -> oldTool(i - 1)
+            }
+        }.show()
+    }
+    private fun oldTool(i: Int) {
+        when(i) {
                 0 -> internalBrowser()
                 1 -> startContinuous()
                 2 -> stopContinuous()
@@ -191,8 +202,7 @@ class MainActivity : Activity() {
                 6 -> { messages.clear(); saveHistory(); refreshHistory() }
                 7 -> showSetup()
                 8 -> share()
-            }
-        }.show()
+        }
     }
     private fun configureBrain() {
         val field=EditText(this).apply { hint="https://..."; setText(prefs.getString("endpoint","")) }
@@ -226,7 +236,7 @@ class MainActivity : Activity() {
         input.text.clear()
         val normalized = text.replace("ي", "ی").replace("ك", "ک")
         if (normalized.contains(" سپس ")) { runSequence(normalized); return }
-        if (prefs.getString("endpoint", "").orEmpty().startsWith("https://") && !normalized.startsWith("باز کن ") && !normalized.endsWith(" را باز کن") && !normalized.startsWith("توقف گوش")) { requestReply(text); return }
+        if (!normalized.startsWith("باز کن ") && !normalized.endsWith(" را باز کن") && !normalized.startsWith("توقف گوش")) { requestLocal(text); return }
         val reply = when {
             normalized.contains("توقف گوش دادن") || normalized.contains("توقف گوش‌دادن") -> { stopContinuous(); "گوش‌دادن متوقف شد" }
             normalized.startsWith("باز کن ") || normalized.endsWith(" را باز کن") -> openApp(normalized)
@@ -250,6 +260,28 @@ class MainActivity : Activity() {
             }, i * 1500L)
         }
     }
+    private fun importModel() {
+        if (importingModel || localBusy) { status.text = "مغز در حال کار است"; return }
+        try { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { type = "*/*"; addCategory(Intent.CATEGORY_OPENABLE) }, 77) }
+        catch (_: Exception) { status.text = "انتخاب فایل در دسترس نیست" }
+    }
+    private fun requestLocal(text: String) {
+        if (importingModel || localBusy) { status.text = "لطفاً تا پایان عملیات مغز صبر کنید"; return }
+        if (!modelFile.isFile) { status.text = "ابتدا از منوی ابزارها فایل مغز GGUF را نصب کنید"; return }
+        localBusy = true; status.text = "مغز آفلاین در حال فکر کردن است..."
+        val context = messages.dropLast(1).takeLast(4).joinToString("\\n")
+        Thread {
+            val reply = try { LocalBrain.reply(modelFile, context, text) } catch (_: Throwable) { "" }
+            runOnUiThread {
+                localBusy = false
+                if (!isFinishing && !isDestroyed) {
+                    if (reply.isBlank()) status.text = "بارگذاری یا پاسخ مغز محلی ناموفق بود؛ فایل و حافظه دستگاه را بررسی کنید"
+                    else { addMessage("دستیار: " + reply); status.text = "مغز آفلاین"; speakReply(reply) }
+                }
+            }
+        }.start()
+    }
+
     private fun requestReply(text: String) {
         val address = prefs.getString("endpoint", "").orEmpty()
         status.text = "در انتظار پاسخ سرویس"
@@ -283,6 +315,26 @@ class MainActivity : Activity() {
     @Deprecated("Platform recognition activity result")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 77 && resultCode == RESULT_OK && data?.data != null) {
+            if (importingModel || localBusy) return
+            importingModel = true; status.text = "در حال نصب و بررسی مغز..."
+            val uri = data.data!!
+            Thread {
+                val temp = File(filesDir, "brain-install.tmp")
+                val error = try {
+                    var count = 0L
+                    contentResolver.openInputStream(uri)!!.use { source -> temp.outputStream().use { dest ->
+                        val buffer = ByteArray(1024 * 1024)
+                        while (true) { val n = source.read(buffer); if (n < 0) break; count += n; require(count <= 8_000_000_000L); dest.write(buffer,0,n) }
+                    } }
+                    require(count >= 1_000_000_000L) { "حجم مدل کمتر از یک گیگابایت است" }
+                    temp.inputStream().use { require(it.read() == 71 && it.read() == 71 && it.read() == 85 && it.read() == 70) { "فایل GGUF معتبر نیست" } }
+                    check(temp.renameTo(modelFile)) { "ذخیره مدل ناموفق بود" }
+                    null
+                } catch (e: Exception) { temp.delete(); e.message ?: "خطای نصب" }
+                runOnUiThread { importingModel = false; if (!isFinishing && !isDestroyed) status.text = error ?: "مغز آفلاین نصب شد" }
+            }.start()
+        }
         if (requestCode == screenRequest && resultCode == RESULT_OK && data != null) {
             try { startForegroundService(Intent(this, ScreenService::class.java).putExtra("data", data)); status.text = "نمایش صفحه در حال شروع" }
             catch (_: Exception) { status.text = "شروع نمایش صفحه ممکن نشد" }
