@@ -8,136 +8,354 @@ import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
+/**
+ * Assisted message workflow for Bale.
+ *
+ * The user chooses the exact conversation inside Bale. This service only
+ * prepares the message, returns to the assistant for explicit approval, and
+ * clicks Send once after approval. It never guesses between same-name contacts.
+ */
 class VirtualHand : AccessibilityService() {
+    enum class Stage { IDLE, WAITING_FOR_CHAT, REVIEW, SENDING, VERIFYING }
+
     companion object {
+        private const val BALE_PACKAGE = "ir.nasim"
         @Volatile var instance: VirtualHand? = null
+            private set
         private val main = Handler(Looper.getMainLooper())
-        fun message(name: String, body: String, callback: (String) -> Unit): Boolean {
+
+        fun isEnabled(): Boolean = instance != null
+
+        fun message(person: String, body: String, callback: (String) -> Unit): Boolean {
             val service = instance ?: return false
-            main.post { service.start(name, body, callback) }
+            main.post { service.begin(person, body, callback) }
             return true
         }
+
         fun confirm(): Boolean {
             val service = instance ?: return false
-            main.post { service.approved = true; service.attemptSend() }
+            main.post { service.approveAndSend() }
             return true
         }
+
         fun stop(): Boolean {
             val service = instance ?: return false
-            main.post { service.finish("عملیات متوقف شد.") }
+            main.post { service.cancel("عملیات لغو شد؛ پیام ارسال نشد.") }
             return true
         }
     }
+
     private val handler = Handler(Looper.getMainLooper())
-    private var generation = 0
-    private var name = ""
-    private var body = ""
+    private var stage = Stage.IDLE
+    private var expectedPerson = ""
+    private var messageBody = ""
     private var callback: ((String) -> Unit)? = null
-    private var approved = false
-    private var deadline = 0L
-    private var baseline = 0
+    private var expiresAt = 0L
+    private var scanQueued = false
+    private var sendClicked = false
 
-    override fun onServiceConnected() { instance = this }
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
-    override fun onInterrupt() { finish("سرویس متوقف شد.") }
-    override fun onDestroy() { if (instance === this) instance = null; finish("سرویس قطع شد."); super.onDestroy() }
-
-    private fun start(person: String, text: String, cb: (String) -> Unit) {
-        if (callback != null) { cb("یک عملیات دیگر فعال است."); return }
-        if (person.isBlank() || text.isBlank()) { cb("نام مخاطب یا متن خالی است."); return }
-        name = person; body = text; callback = cb; approved = false; generation++
-        val launch = packageManager.getLaunchIntentForPackage("ir.nasim")
-        if (launch == null) { finish("برنامه بله با شناسه ir.nasim پیدا نشد؛ بسته نصب‌شده را بررسی کنید."); return }
-        try { startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-        catch (_: Exception) { finish("باز کردن بله ممکن نشد."); return }
-        waitFor("جست‌وجوی بله پیدا نشد.", {
-            if (!inBale()) return@waitFor false
-            val search = find(listOf("جستجو", "جست‌وجو", "search")) { it.isClickable || it.isEditable }
-            if (search != null && search.isEditable) setText(search, name)
-            else if (search != null) click(search) else false
-        }) {
-            waitFor("فیلد جست‌وجو پیدا نشد.", {
-                inBale() && find(listOf("جستجو", "جست‌وجو", "search")) { it.isEditable }?.let { setText(it, name) } == true
-            }) {
-                waitFor("مخاطب با نام دقیق پیدا نشد.", {
-                    if (!inBale()) return@waitFor false
-                    val exact = find(listOf(name)) { normalize(it.text?.toString().orEmpty()) == normalize(name) }
-                    exact?.let { click(it) } == true
-                }) {
-                    waitFor("کادر پیام پیدا نشد.", {
-                        inBale() && find(emptyList()) { it.isEditable }?.let { setText(it, body) } == true
-                    }) {
-                        deadline = SystemClock.elapsedRealtime() + 60000
-                        handler.postDelayed({ if (!approved) finish("زمان تأیید تمام شد؛ پیامی ارسال نشد.") }, 60000)
-                        cb("پیام برای $name آماده است: $body\nبرای ارسال، دکمه تأیید را بزنید.")
-                    }
-                }
-            }
+    private val timeout = Runnable {
+        when (stage) {
+            Stage.WAITING_FOR_CHAT -> finish("زمان انتخاب گفتگو تمام شد؛ پیامی ارسال نشد.")
+            Stage.REVIEW -> finish("زمان تأیید تمام شد؛ پیش‌نویس ارسال نشد.")
+            Stage.SENDING, Stage.VERIFYING ->
+                finish("وضعیت ارسال قطعی نیست؛ برای جلوگیری از پیام تکراری، دوباره ارسال نکردم. بله را بررسی کن.")
+            else -> Unit
         }
     }
-    private fun waitFor(error: String, condition: () -> Boolean, next: () -> Unit) {
-        val token = generation
-        val end = SystemClock.elapsedRealtime() + 12000
-        fun poll() {
-            if (token != generation || callback == null) return
-            if (condition()) { next(); return }
-            if (SystemClock.elapsedRealtime() >= end) { finish(error); return }
-            handler.postDelayed({ poll() }, 400)
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instance = this
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        val packageName = event?.packageName?.toString() ?: return
+        if (packageName != BALE_PACKAGE) return
+        when (stage) {
+            Stage.WAITING_FOR_CHAT -> scheduleScan()
+            Stage.SENDING -> scheduleSend()
+            Stage.VERIFYING -> scheduleVerify()
+            else -> Unit
         }
-        handler.postDelayed({ poll() }, 400)
     }
-    private fun attemptSend() {
-        if (!approved || callback == null) return
-        if (!inBale()) { finish("صفحه بله در دسترس نیست؛ ارسال انجام نشد."); return }
-        val editor = find(emptyList()) { it.isEditable }
-        if (editor == null || editor.text?.toString() != body) { finish("متن کادر تغییر کرده؛ ارسال انجام نشد."); return }
-        val before = rootInActiveWindow ?: return finish("صفحه خوانده نشد.")
-        baseline = count(before, body)
-        val send = find(listOf("ارسال", "send")) { it.isClickable }
-        if (send == null || !click(send)) { finish("دکمه ارسال قابل تشخیص نبود؛ ارسال انجام نشد."); return }
-        waitFor("ارسال تأیید نشد؛ احتمال ارسال نامشخص است، دوباره خودکار نفرستادم.", {
-            if (!inBale()) false else {
-                val root = rootInActiveWindow
-                val field = find(emptyList()) { it.isEditable }
-                root != null && field != null && field.text.isNullOrEmpty() && count(root, body) > baseline
-            }
-        }) { finish("پیام در گفتگو دیده شد؛ تحویل به مخاطب تأیید نشده است.") }
+
+    override fun onInterrupt() {
+        cancel("سرویس دسترس‌پذیری متوقف شد؛ پیام ارسال نشد.")
     }
-    private fun inBale() = rootInActiveWindow?.packageName?.toString() == "ir.nasim"
-    private fun normalize(s: String) = s.replace('ي','ی').replace('ك','ک').trim()
-    private fun find(words: List<String>, predicate: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
-        val root = rootInActiveWindow ?: return null
+
+    override fun onDestroy() {
+        if (instance === this) instance = null
+        cancel("سرویس دسترس‌پذیری بسته شد.")
+        super.onDestroy()
+    }
+
+    private fun begin(person: String, body: String, cb: (String) -> Unit) {
+        if (stage != Stage.IDLE) {
+            cb("یک عملیات دست مجازی در حال اجراست؛ ابتدا آن را متوقف کن.")
+            return
+        }
+        if (person.isBlank() || body.isBlank()) {
+            cb("نام مخاطب و متن پیام باید مشخص باشند.")
+            return
+        }
+        expectedPerson = person.trim()
+        messageBody = body.trim()
+        callback = cb
+        stage = Stage.WAITING_FOR_CHAT
+        sendClicked = false
+        expiresAt = SystemClock.elapsedRealtime() + 180_000L
+        handler.removeCallbacks(timeout)
+        handler.postDelayed(timeout, 180_000L)
+
+        val launchIntent = packageManager.getLaunchIntentForPackage(BALE_PACKAGE)
+        if (launchIntent == null) {
+            finish("برنامه بله نصب نیست یا قابل بازشدن نیست.")
+            return
+        }
+        try {
+            startActivity(launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            notify("بله باز شد. گفتگو با «$expectedPerson» را خودت انتخاب و باز کن؛ دست مجازی نام مخاطب را حدس نمی‌زند.")
+        } catch (_: Exception) {
+            finish("بازکردن بله ممکن نشد.")
+        }
+    }
+
+    private fun scheduleScan() {
+        if (scanQueued || stage != Stage.WAITING_FOR_CHAT) return
+        scanQueued = true
+        handler.postDelayed({
+            scanQueued = false
+            inspectChatAndPrepare()
+        }, 450L)
+    }
+
+    private fun inspectChatAndPrepare() {
+        if (stage != Stage.WAITING_FOR_CHAT) return
+        if (SystemClock.elapsedRealtime() >= expiresAt) {
+            finish("زمان انتخاب گفتگو تمام شد؛ پیامی ارسال نشد.")
+            return
+        }
+        val root = rootInActiveWindow ?: return
+        if (root.packageName?.toString() != BALE_PACKAGE) return
+
+        val editor = findComposer(root) ?: return
+        if (!editor.isEnabled || !editor.isEditable) return
+        val existing = editor.text?.toString().orEmpty()
+        if (existing.isNotBlank() && existing != messageBody) {
+            finish("کادر پیام از قبل متن دیگری داشت؛ برای جلوگیری از جایگزینی، کاری انجام ندادم.")
+            return
+        }
+        if (existing != messageBody && !setText(editor, messageBody)) {
+            finish("کادر پیام شناسایی شد اما نوشتن متن ممکن نشد.")
+            return
+        }
+
+        val refreshed = rootInActiveWindow
+        val updatedEditor = refreshed?.let { findComposer(it) }
+        if (refreshed?.packageName?.toString() != BALE_PACKAGE ||
+            updatedEditor?.text?.toString() != messageBody) {
+            finish("متن در کادر پیام تأیید نشد؛ چیزی ارسال نشده است.")
+            return
+        }
+
+        stage = Stage.REVIEW
+        expiresAt = SystemClock.elapsedRealtime() + 60_000L
+        handler.removeCallbacks(timeout)
+        handler.postDelayed(timeout, 60_000L)
+        returnToAssistant(
+            "پیام آماده بازبینی است. در بله گفتگوی «$expectedPerson» را خودت انتخاب کرده‌ای؛ نام مخاطب را بررسی کن. متن هنوز ارسال نشده است:\n$messageBody"
+        )
+    }
+
+    private fun approveAndSend() {
+        if (stage != Stage.REVIEW) {
+            notify("مرحله تأیید فعال نیست؛ عملیات تازه‌ای انجام نشد.")
+            return
+        }
+        if (SystemClock.elapsedRealtime() > expiresAt) {
+            finish("زمان تأیید تمام شده؛ پیام ارسال نشد.")
+            return
+        }
+        stage = Stage.SENDING
+        expiresAt = SystemClock.elapsedRealtime() + 20_000L
+        handler.removeCallbacks(timeout)
+        handler.postDelayed(timeout, 20_000L)
+
+        val launchIntent = packageManager.getLaunchIntentForPackage(BALE_PACKAGE)
+        if (launchIntent == null) {
+            finish("بله در دسترس نیست؛ پیام ارسال نشد.")
+            return
+        }
+        try {
+            startActivity(launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            scheduleSend()
+        } catch (_: Exception) {
+            finish("بازگشت به بله ممکن نشد؛ پیام ارسال نشد.")
+        }
+    }
+
+    private fun scheduleSend() {
+        if (stage != Stage.SENDING) return
+        handler.postDelayed({ performApprovedSend() }, 500L)
+    }
+
+    private fun performApprovedSend() {
+        if (stage != Stage.SENDING || sendClicked) return
+        val root = rootInActiveWindow ?: return
+        if (root.packageName?.toString() != BALE_PACKAGE) return
+        val editor = findComposer(root)
+        if (editor?.text?.toString() != messageBody) {
+            finish("متن یا صفحه گفتگو تغییر کرده است؛ ارسال انجام نشد.")
+            return
+        }
+        val sendButton = findSendButton(root)
+        if (sendButton == null || !click(sendButton)) {
+            finish("دکمه ارسال به‌طور مطمئن شناسایی نشد؛ پیام ارسال نشد.")
+            return
+        }
+
+        // Never retry a click. A timeout is reported as uncertain, not resent.
+        sendClicked = true
+        stage = Stage.VERIFYING
+        expiresAt = SystemClock.elapsedRealtime() + 10_000L
+        handler.removeCallbacks(timeout)
+        handler.postDelayed(timeout, 10_000L)
+        scheduleVerify()
+    }
+
+    private fun scheduleVerify() {
+        if (stage != Stage.VERIFYING) return
+        handler.postDelayed({ verifySendResult() }, 650L)
+    }
+
+    private fun verifySendResult() {
+        if (stage != Stage.VERIFYING) return
+        val root = rootInActiveWindow
+        if (root?.packageName?.toString() != BALE_PACKAGE) return
+        val editor = findComposer(root)
+        val bubbleVisible = allNodes(root).any {
+            !it.isEditable && normalize(it.text?.toString().orEmpty()) == normalize(messageBody)
+        }
+        val editorCleared = editor != null && editor.text.isNullOrEmpty()
+        if (bubbleVisible && editorCleared) {
+            finish("پیام در گفتگوی بله نمایش داده شد. تحویل یا خواندن آن توسط مخاطب قابل تأیید نیست.")
+        } else if (SystemClock.elapsedRealtime() >= expiresAt) {
+            finish("نتیجه ارسال قابل تأیید نیست؛ برای جلوگیری از پیام تکراری دوباره ارسال نکردم. بله را بررسی کن.")
+        } else {
+            scheduleVerify()
+        }
+    }
+
+    private fun findComposer(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val nodes = allNodes(root)
+        val sendAvailable = nodes.any { isSendControl(it) }
+        val candidates = nodes.filter { node ->
+            node.isVisibleToUser && node.isEnabled && node.isEditable &&
+                !looksLikeSearch(node)
+        }
+        // Prefer fields explicitly identified as message composers.
+        return candidates.firstOrNull { node ->
+            val id = node.viewIdResourceName.orEmpty().lowercase()
+            val hint = node.hintText?.toString().orEmpty()
+            id.contains("message") || id.contains("composer") ||
+                id.contains("chat_input") || id.contains("input_message") ||
+                hint.contains("پیام") || hint.contains("message", true)
+        } ?: if (sendAvailable && candidates.size == 1) candidates.first() else null
+    }
+
+    private fun looksLikeSearch(node: AccessibilityNodeInfo): Boolean {
+        val id = node.viewIdResourceName.orEmpty().lowercase()
+        val hint = node.hintText?.toString().orEmpty().lowercase()
+        val label = node.contentDescription?.toString().orEmpty().lowercase()
+        return id.contains("search") || hint.contains("جست") ||
+            hint.contains("search") || label.contains("جست")
+    }
+
+    private fun findSendButton(root: AccessibilityNodeInfo): AccessibilityNodeInfo? =
+        allNodes(root).firstOrNull { isSendControl(it) && it.isEnabled }
+
+    private fun isSendControl(node: AccessibilityNodeInfo): Boolean {
+        val label = listOfNotNull(
+            node.text?.toString(),
+            node.contentDescription?.toString(),
+            node.viewIdResourceName
+        ).joinToString(" ").lowercase()
+        return node.isClickable && (
+            label.contains("ارسال") || label.contains("send_message") ||
+                label.contains("btn_send") || label.contains("sendbutton")
+        )
+    }
+
+    private fun allNodes(root: AccessibilityNodeInfo): List<AccessibilityNodeInfo> {
+        val result = ArrayList<AccessibilityNodeInfo>()
         val queue = java.util.ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(root); var visited = 0
-        while (queue.isNotEmpty() && visited++ < 400) {
+        queue.add(root)
+        while (queue.isNotEmpty() && result.size < 500) {
             val node = queue.removeFirst()
-            val label = listOfNotNull(node.text?.toString(), node.contentDescription?.toString(), node.viewIdResourceName).joinToString(" ")
-            if (predicate(node) && (words.isEmpty() || words.any { label.contains(it, true) })) return node
-            for (i in 0 until node.childCount) node.getChild(i)?.let { queue.add(it) }
+            result.add(node)
+            for (index in 0 until node.childCount) {
+                node.getChild(index)?.let { queue.add(it) }
+            }
         }
-        return null
+        return result
     }
+
     private fun click(node: AccessibilityNodeInfo): Boolean {
         var current: AccessibilityNodeInfo? = node
-        repeat(5) {
-            val n = current ?: return false
-            if (n.isClickable && n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-            current = n.parent
+        repeat(6) {
+            val item = current ?: return false
+            if (item.isEnabled && item.isClickable &&
+                item.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            current = item.parent
         }
         return false
     }
-    private fun setText(node: AccessibilityNodeInfo, text: String): Boolean =
-        node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, android.os.Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-        })
-    private fun count(node: AccessibilityNodeInfo, text: String): Int {
-        var total = if (node.text?.toString() == text) 1 else 0
-        for (i in 0 until node.childCount) node.getChild(i)?.let { total += count(it, text) }
-        return total
+
+    private fun setText(node: AccessibilityNodeInfo, value: String): Boolean =
+        node.performAction(
+            AccessibilityNodeInfo.ACTION_SET_TEXT,
+            android.os.Bundle().apply {
+                putCharSequence(
+                    AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                    value
+                )
+            }
+        )
+
+    private fun normalize(value: String): String =
+        value.replace('ي', 'ی').replace('ك', 'ک').trim()
+
+    private fun returnToAssistant(result: String) {
+        try {
+            val intent = Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            startActivity(intent)
+            handler.postDelayed({ notify(result) }, 700L)
+        } catch (_: Exception) {
+            finish("پیش‌نویس آماده است اما بازگشت به دستیار ممکن نشد؛ پیام ارسال نشده است.")
+        }
     }
+
+    private fun notify(text: String) {
+        callback?.invoke(text)
+    }
+
     private fun finish(result: String) {
-        generation++; approved = false
-        val cb = callback; callback = null
+        handler.removeCallbacks(timeout)
+        stage = Stage.IDLE
+        scanQueued = false
+        sendClicked = false
+        val cb = callback
+        callback = null
+        expectedPerson = ""
+        messageBody = ""
         cb?.invoke(result)
+    }
+
+    private fun cancel(result: String) {
+        finish(result)
     }
 }
