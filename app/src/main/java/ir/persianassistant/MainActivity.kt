@@ -478,22 +478,45 @@ class MainActivity : Activity() {
         }
     }
     private fun importModel() {
-        if (importingModel || localBusy) { status.text = "مغز در حال کار است"; return }
-        try { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { type = "*/*"; addCategory(Intent.CATEGORY_OPENABLE) }, 77) }
-        catch (_: Exception) { status.text = "انتخاب فایل در دسترس نیست" }
+        if (importingModel || localBusy || modelDownloadActive) { status.text = "مغز در حال کار است"; return }
+        try {
+            startActivityForResult(
+                Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    type = "application/octet-stream"
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                },
+                77
+            )
+        } catch (_: Exception) { status.text = "انتخاب فایل در دسترس نیست" }
     }
     private fun requestLocal(text: String) {
-        if (importingModel || localBusy) { status.text = "لطفاً تا پایان عملیات مغز صبر کنید"; return }
-        if (!modelFile.isFile) { status.text = "ابتدا از منوی ابزارها فایل مغز GGUF را نصب کنید"; return }
-        localBusy = true; status.text = "مغز آفلاین در حال فکر کردن است..."
-        val context = messages.dropLast(1).takeLast(4).joinToString("\\n")
+        if (importingModel || localBusy || modelDownloadActive) {
+            status.text = "لطفاً تا پایان عملیات مغز صبر کن."
+            return
+        }
+        if (!ModelManager.isInstalled(filesDir)) {
+            confirmBrainDownload(text)
+            return
+        }
+        localBusy = true
+        status.text = "مغز محلی در حال تحلیل درخواست است..."
+        val context = messages.dropLast(1).takeLast(10).joinToString("\\n").takeLast(4000)
         Thread {
-            val reply = try { LocalBrain.reply(modelFile, context, text) } catch (_: Throwable) { "" }
+            val reply = try {
+                LocalBrain.reply(modelFile, context, text)
+            } catch (e: Throwable) {
+                ""
+            }
             runOnUiThread {
                 localBusy = false
                 if (!isFinishing && !isDestroyed) {
-                    if (reply.isBlank()) status.text = "بارگذاری یا پاسخ مغز محلی ناموفق بود؛ فایل و حافظه دستگاه را بررسی کنید"
-                    else { addMessage("دستیار: " + reply); status.text = "مغز آفلاین"; speakReply(reply) }
+                    if (reply.isBlank()) {
+                        status.text = "پاسخ ساخته نشد. فضای RAM را آزاد کن یا بررسی کن فایل مغز کامل نصب شده باشد."
+                    } else {
+                        addMessage("دستیار: " + reply)
+                        status.text = "پاسخ با مغز هوشمند محلی ساخته شد"
+                        speakReply(reply)
+                    }
                 }
             }
         }.start()
@@ -544,9 +567,14 @@ class MainActivity : Activity() {
                         val buffer = ByteArray(1024 * 1024)
                         while (true) { val n = source.read(buffer); if (n < 0) break; count += n; require(count <= 8_000_000_000L); dest.write(buffer,0,n) }
                     } }
-                    require(count >= 1_000_000_000L) { "حجم مدل کمتر از یک گیگابایت است" }
-                    temp.inputStream().use { require(it.read() == 71 && it.read() == 71 && it.read() == 85 && it.read() == 70) { "فایل GGUF معتبر نیست" } }
-                    check(temp.renameTo(modelFile)) { "ذخیره مدل ناموفق بود" }
+                    require(count == ModelManager.MODEL_BYTES) { "اندازه فایل با مدل رسمی ۱٫۲۸ گیگابایتی برابر نیست" }
+                    require(ModelManager.validate(temp, true)) { "فایل مدل معتبر نیست یا SHA-256 آن با نسخه رسمی تطابق ندارد" }
+                    LocalBrain.unload()
+                    if (modelFile.exists()) check(modelFile.delete()) { "حذف مدل قبلی ممکن نشد" }
+                    if (!temp.renameTo(modelFile)) {
+                        temp.copyTo(modelFile, overwrite = true)
+                        temp.delete()
+                    }
                     null
                 } catch (e: Exception) { temp.delete(); e.message ?: "خطای نصب" }
                 runOnUiThread { importingModel = false; if (!isFinishing && !isDestroyed) status.text = error ?: "مغز آفلاین نصب شد" }
