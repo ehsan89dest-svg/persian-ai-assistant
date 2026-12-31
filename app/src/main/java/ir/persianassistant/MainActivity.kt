@@ -1,39 +1,183 @@
 package ir.persianassistant
 
+import android.Manifest
 import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
-import android.graphics.Color
+import android.speech.RecognizerIntent
+import android.speech.tts.TextToSpeech
 import android.view.Gravity
-import android.widget.LinearLayout
-import android.widget.TextView
+import android.widget.*
+import org.json.JSONArray
+import java.util.Locale
 
 class MainActivity : Activity() {
+    private lateinit var root: LinearLayout
+    private lateinit var status: TextView
+    private lateinit var input: EditText
+    private lateinit var history: TextView
+    private lateinit var mic: Button
+    private var tts: TextToSpeech? = null
+    private var voiceReady = false
+    private var setupVisible = true
+    private val prefs by lazy { getSharedPreferences("assistant", MODE_PRIVATE) }
+    private val messages = mutableListOf<String>()
+    private val voiceRequest = 20
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        loadHistory()
+        tts = TextToSpeech(this) { result ->
+            if (result == TextToSpeech.SUCCESS) {
+                voiceReady = tts?.setLanguage(Locale.forLanguageTag("fa-IR"))?.let { it >= 0 } == true
+                if (!setupVisible) status.text = if (voiceReady) "آماده" else "موتور گفتار فارسی در دسترس نیست"
+            }
+        }
+        if (prefs.getBoolean("setup", false)) showChat() else showSetup()
+    }
 
-        val layout = LinearLayout(this).apply {
+    private fun label(s: String, size: Float = 17f) = TextView(this).apply {
+        text = s; textSize = size; setTextColor(-1); gravity = Gravity.RIGHT
+    }
+    private fun button(s: String, action: () -> Unit) = Button(this).apply {
+        text = s; setOnClickListener { action() }
+    }
+    private fun layout(): LinearLayout {
+        root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(Color.BLACK)
+            setPadding(24, 32, 24, 24)
+            setBackgroundColor(0xff151515.toInt())
         }
+        setContentView(root)
+        return root
+    }
+    private fun granted(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
+    private fun notificationsGranted() = Build.VERSION.SDK_INT < 33 || granted(Manifest.permission.POST_NOTIFICATIONS)
 
-        val title = TextView(this).apply {
-            text = "دستیار هوشمند فارسی"
-            textSize = 28f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
+    private fun showSetup() {
+        setupVisible = true
+        val r = layout()
+        r.addView(label("راه‌اندازی دستیار فارسی", 26f))
+        r.addView(label("برای فرمان صوتی، دسترسی میکروفون لازم است. اعلان‌ها برای قابلیت‌های آینده اختیاری هستند. دسترسی صفحه فقط هنگام شروع اشتراک‌گذاری درخواست می‌شود."))
+        r.addView(label("میکروفون: " + if (granted(Manifest.permission.RECORD_AUDIO)) "فعال" else "غیرفعال"))
+        r.addView(button("درخواست مجوز میکروفون") {
+            if (granted(Manifest.permission.RECORD_AUDIO)) showSetup()
+            else requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+        })
+        r.addView(label("اعلان‌ها: " + if (notificationsGranted()) "فعال" else "غیرفعال"))
+        if (Build.VERSION.SDK_INT >= 33) r.addView(button("درخواست مجوز اعلان‌ها") {
+            if (!notificationsGranted()) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
+        })
+        r.addView(button("ادامه به دستیار") {
+            prefs.edit().putBoolean("setup", true).apply()
+            showChat()
+        })
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (setupVisible) showSetup()
+    }
+
+    private fun showChat() {
+        setupVisible = false
+        val r = layout()
+        r.addView(label("دستیار هوشمند فارسی", 26f))
+        status = label("آماده")
+        r.addView(status)
+        val scroll = ScrollView(this)
+        history = label("")
+        scroll.addView(history)
+        r.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        input = EditText(this).apply { hint = "فرمان یا پرسش فارسی"; setSingleLine(false) }
+        r.addView(input)
+        r.addView(button("ارسال") { send() })
+        mic = button("🎙 فرمان صوتی") { listen() }
+        r.addView(mic)
+        r.addView(button("اشتراک متن با برنامه هوش مصنوعی") { share() })
+        r.addView(button("پاک‌کردن تاریخچه") {
+            messages.clear(); saveHistory(); refreshHistory()
+        })
+        r.addView(button("تنظیم مجوزها") { showSetup() })
+        refreshHistory()
+        scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
+    }
+
+    private fun send() {
+        val text = input.text.toString().trim()
+        if (text.isEmpty()) { status.text = "ابتدا متن وارد کنید"; return }
+        addMessage("شما: $text")
+        input.text.clear()
+        val normalized = text.replace("ي", "ی").replace("ك", "ک")
+        val reply = when {
+            normalized.contains("سلام") -> "سلام! چطور می‌توانم کمک کنم؟"
+            normalized.contains("ساعت") -> java.text.SimpleDateFormat("HH:mm", Locale.getDefault()).format(java.util.Date())
+            normalized.contains("تاریخ") -> java.text.SimpleDateFormat("yyyy/MM/dd", Locale.forLanguageTag("fa-IR")).format(java.util.Date())
+            else -> "برای پاسخ هوش مصنوعی، متن را با برنامه هوش مصنوعی به اشتراک بگذارید. پاسخ خودکار برگشتی هنوز پشتیبانی نمی‌شود."
         }
+        addMessage("دستیار: $reply")
+        status.text = "پاسخ محلی"
+        if (voiceReady) tts?.speak(reply, TextToSpeech.QUEUE_FLUSH, null, "reply")
+    }
 
-        val status = TextView(this).apply {
-            text = "آماده‌سازی نسخه اصلی"
-            textSize = 18f
-            setTextColor(Color.LTGRAY)
-            gravity = Gravity.CENTER
+    private fun listen() {
+        if (!granted(Manifest.permission.RECORD_AUDIO)) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 3); return
         }
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "fa-IR")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "فرمان فارسی خود را بگویید")
+        }
+        try {
+            status.text = "در انتظار گفتار"
+            startActivityForResult(intent, voiceRequest)
+        } catch (e: Exception) {
+            status.text = "سرویس تشخیص گفتار در دسترس نیست"
+        }
+    }
 
-        layout.addView(title)
-        layout.addView(status)
-        setContentView(layout)
+    @Deprecated("Platform recognition activity result")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == voiceRequest) {
+            val result = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+            if (resultCode == RESULT_OK && !result.isNullOrBlank()) {
+                input.setText(result); send()
+            } else status.text = "گفتار دریافت نشد؛ دوباره تلاش کنید"
+        }
+    }
+
+    private fun share() {
+        val text = input.text.toString().trim().ifEmpty {
+            messages.lastOrNull { it.startsWith("شما:") }?.removePrefix("شما:")?.trim().orEmpty()
+        }
+        if (text.isEmpty()) { status.text = "متنی برای ارسال وجود ندارد"; return }
+        val intent = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, text) }
+        try { startActivity(Intent.createChooser(intent, "انتخاب برنامه هوش مصنوعی")) }
+        catch (e: Exception) { status.text = "برنامه اشتراک‌گذاری پیدا نشد" }
+    }
+
+    private fun addMessage(s: String) {
+        messages.add(s)
+        while (messages.size > 60) messages.removeAt(0)
+        saveHistory(); refreshHistory()
+    }
+    private fun refreshHistory() { if (::history.isInitialized) history.text = messages.joinToString("\n\n") }
+    private fun saveHistory() {
+        val a = JSONArray()
+        messages.forEach { a.put(it) }
+        prefs.edit().putString("history", a.toString()).apply()
+    }
+    private fun loadHistory() {
+        try {
+            val a = JSONArray(prefs.getString("history", "[]"))
+            for (i in 0 until a.length()) messages.add(a.getString(i))
+        } catch (_: Exception) { messages.clear() }
+    }
+    override fun onDestroy() {
+        tts?.stop(); tts?.shutdown(); super.onDestroy()
     }
 }
