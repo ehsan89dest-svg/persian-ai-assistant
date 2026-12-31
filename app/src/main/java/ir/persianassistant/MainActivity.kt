@@ -244,6 +244,16 @@ class MainActivity : Activity() {
         val normalized = text.replace("ي", "ی").replace("ك", "ک")
         if (normalized == "بس کن" || normalized == "توقف دست مجازی") { status.text = if (VirtualHand.stop()) "درخواست توقف ثبت شد" else "دست مجازی فعال نیست"; return }
         if (normalized.contains("بله") && (normalized.contains("پیام") || normalized.contains("بگو") || normalized.contains("بنویس"))) { handMessage(normalized); return }
+        when {
+            normalized in listOf("بازگشت", "برگرد", "برو عقب", "یک صفحه عقب") -> { runHandAction("back"); return }
+            normalized in listOf("خانه", "صفحه اصلی گوشی", "برو خانه") -> { runHandAction("home"); return }
+            normalized.contains("پایین برو") || normalized.contains("اسکرول پایین") -> { runHandAction("scroll_down"); return }
+            normalized.contains("بالا برو") || normalized.contains("اسکرول بالا") -> { runHandAction("scroll_up"); return }
+            normalized.startsWith("روی ") && normalized.endsWith(" بزن") -> {
+                runHandAction("tap", normalized.removePrefix("روی ").removeSuffix(" بزن").trim()); return
+            }
+            normalized.startsWith("بنویس ") -> { runHandAction("type", normalized.removePrefix("بنویس ").trim()); return }
+        }
         if (normalized.contains(" سپس ")) { runSequence(normalized); return }
         if (!normalized.startsWith("باز کن ") && !normalized.endsWith(" را باز کن") && !normalized.startsWith("توقف گوش")) { requestLocal(text); return }
         val reply = when {
@@ -257,6 +267,19 @@ class MainActivity : Activity() {
         addMessage("دستیار: $reply")
         status.text = "پاسخ محلی"
         speakReply(reply)
+    }
+
+    private fun runHandAction(action: String, value: String = "") {
+        if (!VirtualHand.perform(action, value) { result ->
+            if (!isFinishing && !isDestroyed) {
+                status.text = result
+                addMessage("دست مجازی: " + result)
+                speakReply(result)
+            }
+        }) {
+            status.text = "برای کنترل صفحه، دست مجازی را در تنظیمات دسترس‌پذیری فعال کن."
+            startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
     }
 
     private fun handMessage(command: String) {
@@ -409,14 +432,43 @@ class MainActivity : Activity() {
     }
 
     private fun openApp(command: String): String {
-        val apps = mapOf("تنظیمات" to "com.android.settings", "دوربین" to "com.android.camera2",
-            "تلگرام" to "org.telegram.messenger", "کروم" to "com.android.chrome", "یوتیوب" to "com.google.android.youtube")
-        val entry = apps.entries.firstOrNull { command.contains(it.key) }
-            ?: return "این برنامه در فهرست فرمان‌ها نیست."
-        val launch = packageManager.getLaunchIntentForPackage(entry.value)
-            ?: return "برنامه در دسترس نیست یا اندروید اجازه شناسایی آن را نداده است."
-        return try { startActivity(launch); "برنامه " + entry.key + " باز شد." }
-        catch (_: Exception) { "باز کردن برنامه ممکن نشد." }
+        val aliases = mapOf(
+            "بله" to "ir.nasim",
+            "تلگرام" to "org.telegram.messenger",
+            "واتساپ" to "com.whatsapp",
+            "شاد" to "ir.medu.shad",
+            "کروم" to "com.android.chrome",
+            "یوتیوب" to "com.google.android.youtube",
+            "تنظیمات" to "com.android.settings",
+            "دوربین" to "com.android.camera2"
+        )
+        val target = command.replace("را باز کن", "")
+            .removePrefix("باز کن").removePrefix("برو به").trim()
+            .replace('ي', 'ی').replace('ك', 'ک')
+        if (target.isBlank()) return "نام برنامه مشخص نیست."
+        val alias = aliases.entries.firstOrNull { target.contains(it.key) }
+        val packageName = alias?.value
+        val launch = try {
+            if (packageName != null) packageManager.getLaunchIntentForPackage(packageName)
+            else {
+                val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                val candidates = packageManager.queryIntentActivities(launcher, 0)
+                val match = candidates.firstOrNull {
+                    it.loadLabel(packageManager).toString().trim().equals(target, ignoreCase = true)
+                } ?: candidates.firstOrNull {
+                    it.loadLabel(packageManager).toString().contains(target, ignoreCase = true)
+                }
+                match?.let {
+                    Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                        .setClassName(it.activityInfo.packageName, it.activityInfo.name)
+                }
+            }
+        } catch (_: Exception) { null }
+        if (launch == null) return "برنامه «$target» نصب نیست یا در فهرست برنامه‌های قابل اجرا پیدا نشد."
+        return try {
+            startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            "برنامه «$target» باز شد."
+        } catch (_: Exception) { "بازکردن برنامه «$target» ممکن نشد." }
     }
 
     private fun startContinuous() {
