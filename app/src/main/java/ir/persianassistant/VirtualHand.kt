@@ -471,10 +471,18 @@ class VirtualHand : AccessibilityService() {
     }
 
     private fun clickableAncestor(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val root = rootInActiveWindow ?: return null
+        val rootBounds = Rect().also { root.getBoundsInScreen(it) }
+        val rootArea = (rootBounds.width().toLong() * rootBounds.height().toLong()).coerceAtLeast(1L)
         var current: AccessibilityNodeInfo? = node
         repeat(7) {
             val item = current ?: return null
-            if (item.isVisibleToUser && item.isEnabled && item.isClickable) return item
+            if (item.isVisibleToUser && item.isEnabled && item.isClickable) {
+                val bounds = Rect().also { item.getBoundsInScreen(it) }
+                val area = bounds.width().toLong() * bounds.height().toLong()
+                // Never click a whole screen/list container as a substitute for a row/button.
+                if (area > 0L && area <= rootArea * 35L / 100L) return item
+            }
             current = item.parent
         }
         return null
@@ -500,14 +508,8 @@ class VirtualHand : AccessibilityService() {
     }
 
     private fun click(node: AccessibilityNodeInfo): Boolean {
-        var current: AccessibilityNodeInfo? = node
-        repeat(7) {
-            val item = current ?: return false
-            if (item.isEnabled && item.isClickable &&
-                item.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-            current = item.parent
-        }
-        return false
+        val target = clickableAncestor(node) ?: return false
+        return target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
     }
 
     private fun setText(node: AccessibilityNodeInfo, value: String): Boolean =
