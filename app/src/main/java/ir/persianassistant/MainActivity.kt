@@ -263,8 +263,8 @@ class MainActivity : Activity() {
         val normalized = command.replace('ي', 'ی').replace('ك', 'ک').trim()
             .removePrefix("برو ").trim()
         val patterns = listOf(
-            Regex("""^(?:به|برای)\\s+(.+?)\\s+(?:در|توی)\\s+بله\\s+(?:بگو|بنویس|پیام\\s+بده|پیام\\s+بفرست)\\s*[:،]?\\s*(.+)$"""),
-            Regex("""^(?:به|برای)\\s+(.+?)\\s+در\\s+بله\\s+(?:بگو|پیام\\s+بده)\\s*[:،]?\\s*(.+)$""")
+            Regex("""^(?:به|برای)\s+(.+?)\s+(?:در|توی)\s+بله\s+(?:بگو|بنویس|پیام\s+بده|پیام\s+بفرست)\s*[:،]?\s*(.+)$"""),
+            Regex("""^(?:به|برای)\s+(.+?)\s+در\s+بله\s+(?:بگو|پیام\s+بده)\s*[:،]?\s*(.+)$""")
         )
         val match = patterns.firstNotNullOfOrNull { it.find(normalized) }
         if (match == null) {
@@ -285,7 +285,7 @@ class MainActivity : Activity() {
                 if (result.startsWith("پیام آماده بازبینی است")) {
                     android.app.AlertDialog.Builder(this)
                         .setTitle("بازبینی پیش از ارسال")
-                        .setMessage(result + "\\n\\nتوجه: دستیار نام مخاطب را مستقلاً تأیید نمی‌کند. فقط پس از بررسی گفتگوی بازشده در بله، ارسال را تأیید کن.")
+                        .setMessage(result + "\n\nتوجه: دستیار نام مخاطب را مستقلاً تأیید نمی‌کند. فقط پس از بررسی گفتگوی بازشده در بله، ارسال را تأیید کن.")
                         .setNegativeButton("لغو؛ ارسال نشود") { _, _ -> VirtualHand.stop() }
                         .setPositiveButton("مخاطب و متن درست است؛ ارسال شود") { _, _ ->
                             if (VirtualHand.confirm()) status.text = "در حال ارسال و بررسی نتیجه..."
