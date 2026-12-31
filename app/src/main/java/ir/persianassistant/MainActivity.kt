@@ -255,10 +255,10 @@ class MainActivity : Activity() {
             normalized.startsWith("بنویس ") -> { runHandAction("type", normalized.removePrefix("بنویس ").trim()); return }
         }
         if (normalized.contains(" سپس ")) { runSequence(normalized); return }
-        if (!normalized.startsWith("باز کن ") && !normalized.endsWith(" را باز کن") && !normalized.startsWith("توقف گوش")) { requestLocal(text); return }
+        if (!normalized.startsWith("باز کن ") && !normalized.startsWith("برو به ") && !normalized.endsWith(" را باز کن") && !normalized.startsWith("توقف گوش")) { requestLocal(text); return }
         val reply = when {
             normalized.contains("توقف گوش دادن") || normalized.contains("توقف گوش‌دادن") -> { stopContinuous(); "گوش‌دادن متوقف شد" }
-            normalized.startsWith("باز کن ") || normalized.endsWith(" را باز کن") -> openApp(normalized)
+            normalized.startsWith("باز کن ") || normalized.startsWith("برو به ") || normalized.endsWith(" را باز کن") -> openApp(normalized)
             normalized.contains("سلام") -> "سلام! چطور می‌توانم کمک کنم؟"
             normalized.contains("ساعت") -> java.text.SimpleDateFormat("HH:mm", Locale.getDefault()).format(java.util.Date())
             normalized.contains("تاریخ") -> java.text.SimpleDateFormat("yyyy/MM/dd", Locale.forLanguageTag("fa-IR")).format(java.util.Date())
