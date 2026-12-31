@@ -70,7 +70,7 @@ object ModelManager {
 
                 try {
                     val code = connection.responseCode
-                    if (code == HttpURLConnection.HTTP_REQUESTED_RANGE_NOT_SATISFIABLE &&
+                    if (code == 416 &&
                         offset == MODEL_BYTES) {
                         // A previous attempt completed the bytes but was interrupted during verification.
                     } else {
