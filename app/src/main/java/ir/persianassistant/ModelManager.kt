@@ -47,6 +47,14 @@ object ModelManager {
         val partial = File(directory, "persian-brain.gguf.part")
         val target = modelFile(directory)
         directory.mkdirs()
+        if (target.exists() && !validate(target, true)) {
+            if (!target.delete()) throw IllegalStateException("مدل خراب قبلی پاک نشد؛ فضای برنامه را بررسی کن.")
+        }
+        val remainingBytes = (MODEL_BYTES - partial.length()).coerceAtLeast(0L)
+        val requiredSpace = remainingBytes + 96L * 1024L * 1024L
+        if (directory.usableSpace < requiredSpace) {
+            throw IllegalStateException("فضای خالی کافی نیست؛ دست‌کم %.2f گیگابایت فضای آزاد لازم است.".format(requiredSpace / 1_000_000_000.0))
+        }
 
         var lastError: Exception? = null
         for (attempt in 1..MAX_ATTEMPTS) {
