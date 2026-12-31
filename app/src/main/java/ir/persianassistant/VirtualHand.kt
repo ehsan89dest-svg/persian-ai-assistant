@@ -334,17 +334,10 @@ class VirtualHand : AccessibilityService() {
         handler.removeCallbacks(timeout)
         handler.postDelayed(timeout, 20_000L)
 
-        val launchIntent = packageManager.getLaunchIntentForPackage(BALE_PACKAGE)
-        if (launchIntent == null) {
-            finish("بله در دسترس نیست؛ پیام ارسال نشد.")
-            return
-        }
-        try {
-            startActivity(launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            scheduleSend()
-        } catch (_: Exception) {
-            finish("بازگشت به بله ممکن نشد؛ پیام ارسال نشد.")
-        }
+        // MainActivity finishes after the user approves, revealing the exact
+        // previously selected Bale conversation underneath it. Do not relaunch
+        // Bale from its launcher intent: that could open a different screen.
+        handler.postDelayed({ performApprovedSend() }, 850L)
     }
 
     private fun scheduleSend() {
