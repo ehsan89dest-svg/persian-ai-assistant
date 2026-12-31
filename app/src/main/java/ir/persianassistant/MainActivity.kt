@@ -305,10 +305,10 @@ class MainActivity : Activity() {
             if (!isFinishing && !isDestroyed) {
                 status.text = result
                 addMessage("دست مجازی: " + result)
-                if (result.startsWith("پیام آماده بازبینی است")) {
+                if (result.startsWith("مخاطب «") || result.startsWith("پیام آماده بازبینی است")) {
                     android.app.AlertDialog.Builder(this)
                         .setTitle("بازبینی پیش از ارسال")
-                        .setMessage(result + "\n\nتوجه: دستیار نام مخاطب را مستقلاً تأیید نمی‌کند. فقط پس از بررسی گفتگوی بازشده در بله، ارسال را تأیید کن.")
+                        .setMessage(result + "\n\nتوجه: نام مخاطب به‌صورت خودکار جست‌وجو و انتخاب شده است؛ نام نمایش‌داده‌شده و متن پیام را یک بار بررسی کن و فقط در صورت درست بودن تأیید کن.")
                         .setNegativeButton("لغو؛ ارسال نشود") { _, _ -> VirtualHand.stop() }
                         .setPositiveButton("مخاطب و متن درست است؛ ارسال شود") { _, _ ->
                             if (VirtualHand.confirm()) status.text = "در حال ارسال و بررسی نتیجه..."
