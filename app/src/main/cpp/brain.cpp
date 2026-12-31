@@ -17,7 +17,7 @@ static std::once_flag backend_once;
 static std::string fromJava(JNIEnv *env, jbyteArray array) {
     if (array == nullptr) return {};
     const jsize length = env->GetArrayLength(array);
-    std::string value(static_cast<size_t>(length), '\\0');
+    std::string value(static_cast<size_t>(length), '\0');
     if (length > 0) {
         env->GetByteArrayRegion(
             array, 0, length, reinterpret_cast<jbyte *>(value.data())
