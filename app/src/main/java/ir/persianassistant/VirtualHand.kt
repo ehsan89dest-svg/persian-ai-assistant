@@ -202,6 +202,12 @@ class VirtualHand : AccessibilityService() {
         handler.postDelayed({
             scanQueued = false
             inspectCurrentPage()
+            if (stage in listOf(
+                    Stage.WAITING_SEARCH, Stage.WAITING_SEARCH_FIELD,
+                    Stage.WAITING_RESULT, Stage.WAITING_COMPOSER
+                )) {
+                handler.postDelayed({ scheduleScan() }, 700L)
+            }
         }, 400L)
     }
 
