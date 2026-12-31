@@ -7,6 +7,10 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.RecognitionListener
+import android.os.Handler
+import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.view.Gravity
 import android.widget.*
@@ -22,6 +26,11 @@ class MainActivity : Activity() {
     private var tts: TextToSpeech? = null
     private var voiceReady = false
     private var setupVisible = true
+    private var recognizer: SpeechRecognizer? = null
+    private val handler = Handler(Looper.getMainLooper())
+    private var listening = false
+    private var listeningNow = false
+    private var awake = false
     private val prefs by lazy { getSharedPreferences("assistant", MODE_PRIVATE) }
     private val messages = mutableListOf<String>()
     private val voiceRequest = 20
@@ -96,6 +105,13 @@ class MainActivity : Activity() {
         r.addView(button("ارسال") { send() })
         mic = button("🎙 فرمان صوتی") { listen() }
         r.addView(mic)
+        r.addView(button("شروع گوش‌دادن پیوسته") { startContinuous() })
+        r.addView(button("توقف گوش‌دادن") { stopContinuous() })
+        r.addView(button("ثبت پاسخ کپی‌شده") {
+            val clip = getSystemService(android.content.ClipboardManager::class.java)
+            val reply = clip.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim().orEmpty()
+            if (reply.isEmpty()) status.text = "پاسخی در کلیپ‌بورد نیست" else { addMessage("دستیار: $reply"); status.text = "پاسخ ثبت شد" }
+        })
         r.addView(button("اشتراک متن با برنامه هوش مصنوعی") { share() })
         r.addView(button("پاک‌کردن تاریخچه") {
             messages.clear(); saveHistory(); refreshHistory()
@@ -112,6 +128,8 @@ class MainActivity : Activity() {
         input.text.clear()
         val normalized = text.replace("ي", "ی").replace("ك", "ک")
         val reply = when {
+            normalized.contains("توقف گوش دادن") || normalized.contains("توقف گوش‌دادن") -> { stopContinuous(); "گوش‌دادن متوقف شد" }
+            normalized.startsWith("باز کن ") || normalized.endsWith(" را باز کن") -> openApp(normalized)
             normalized.contains("سلام") -> "سلام! چطور می‌توانم کمک کنم؟"
             normalized.contains("ساعت") -> java.text.SimpleDateFormat("HH:mm", Locale.getDefault()).format(java.util.Date())
             normalized.contains("تاریخ") -> java.text.SimpleDateFormat("yyyy/MM/dd", Locale.forLanguageTag("fa-IR")).format(java.util.Date())
@@ -119,7 +137,8 @@ class MainActivity : Activity() {
         }
         addMessage("دستیار: $reply")
         status.text = "پاسخ محلی"
-        if (voiceReady) tts?.speak(reply, TextToSpeech.QUEUE_FLUSH, null, "reply")
+        if (voiceReady) { recognizer?.cancel(); listeningNow = false; tts?.speak(reply, TextToSpeech.QUEUE_FLUSH, null, "reply") }
+        if (listening) handler.postDelayed({ restartListening() }, if (voiceReady) 3500 else 500)
     }
 
     private fun listen() {
@@ -160,6 +179,80 @@ class MainActivity : Activity() {
         catch (e: Exception) { status.text = "برنامه اشتراک‌گذاری پیدا نشد" }
     }
 
+    private fun openApp(command: String): String {
+        val apps = mapOf("تنظیمات" to "com.android.settings", "دوربین" to "com.android.camera2",
+            "تلگرام" to "org.telegram.messenger", "کروم" to "com.android.chrome", "یوتیوب" to "com.google.android.youtube")
+        val entry = apps.entries.firstOrNull { command.contains(it.key) }
+            ?: return "این برنامه در فهرست فرمان‌ها نیست."
+        val launch = packageManager.getLaunchIntentForPackage(entry.value)
+            ?: return "برنامه در دسترس نیست یا اندروید اجازه شناسایی آن را نداده است."
+        return try { startActivity(launch); "برنامه " + entry.key + " باز شد." }
+        catch (_: Exception) { "باز کردن برنامه ممکن نشد." }
+    }
+
+    private fun startContinuous() {
+        if (!granted(Manifest.permission.RECORD_AUDIO)) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 3); return
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            status.text = "تشخیص گفتار روی این دستگاه در دسترس نیست"; return
+        }
+        if (listening) return
+        listening = true; awake = false
+        status.text = "گوش‌دادن فعال؛ بگویید «دستیار»"
+        recognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
+            setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {}
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() { listeningNow = false }
+                override fun onPartialResults(partialResults: Bundle?) {}
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+                override fun onError(error: Int) {
+                    listeningNow = false
+                    if (listening) handler.postDelayed({ restartListening() }, if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 2500 else 1200)
+                }
+                override fun onResults(results: Bundle?) {
+                    listeningNow = false
+                    val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                    if (text.isNotBlank()) handleContinuous(text)
+                    if (listening) handler.postDelayed({ restartListening() }, 4500)
+                }
+            })
+        }
+        restartListening()
+    }
+    private fun handleContinuous(text: String) {
+        if (!awake) {
+            if (text.contains("دستیار")) {
+                val command = text.substringAfter("دستیار").trim()
+                if (command.isNotEmpty()) { input.setText(command); send() }
+                else { awake = true; status.text = "فرمان بعدی را بگویید" }
+            }
+        } else {
+            awake = false; input.setText(text); send()
+        }
+    }
+    private fun restartListening() {
+        if (!listening || listeningNow) return
+        try {
+            listeningNow = true
+            recognizer?.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "fa-IR")
+            })
+        } catch (_: Exception) {
+            listeningNow = false; status.text = "گوش‌دادن متوقف شد؛ دوباره شروع کنید"; listening = false
+        }
+    }
+    private fun stopContinuous() {
+        listening = false; listeningNow = false; awake = false
+        handler.removeCallbacksAndMessages(null)
+        recognizer?.destroy(); recognizer = null
+        if (::status.isInitialized) status.text = "گوش‌دادن متوقف شد"
+    }
+
     private fun addMessage(s: String) {
         messages.add(s)
         while (messages.size > 60) messages.removeAt(0)
@@ -178,6 +271,6 @@ class MainActivity : Activity() {
         } catch (_: Exception) { messages.clear() }
     }
     override fun onDestroy() {
-        tts?.stop(); tts?.shutdown(); super.onDestroy()
+        stopContinuous(); tts?.stop(); tts?.shutdown(); super.onDestroy()
     }
 }
