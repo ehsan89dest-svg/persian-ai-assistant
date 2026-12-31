@@ -149,6 +149,8 @@ class MainActivity : Activity() {
         addMessage("شما: $text")
         input.text.clear()
         val normalized = text.replace("ي", "ی").replace("ك", "ک")
+        if (normalized.contains(" سپس ")) { runSequence(normalized); return }
+        if (prefs.getString("endpoint", "").orEmpty().startsWith("https://") && !normalized.contains("سلام") && !normalized.contains("ساعت") && !normalized.contains("تاریخ") && !normalized.contains("باز کن") && !normalized.contains("توقف گوش")) { requestReply(text); return }
         val reply = when {
             normalized.contains("توقف گوش دادن") || normalized.contains("توقف گوش‌دادن") -> { stopContinuous(); "گوش‌دادن متوقف شد" }
             normalized.startsWith("باز کن ") || normalized.endsWith(" را باز کن") -> openApp(normalized)
@@ -161,6 +163,38 @@ class MainActivity : Activity() {
         status.text = "پاسخ محلی"
         if (voiceReady) { recognizer?.cancel(); listeningNow = false; tts?.speak(reply, TextToSpeech.QUEUE_FLUSH, null, "reply") }
         if (listening) handler.postDelayed({ restartListening() }, if (voiceReady) 3500 else 500)
+    }
+
+    private fun runSequence(command: String) {
+        val steps = command.split(" سپس ").map { it.trim() }.filter { it.isNotEmpty() }.take(5)
+        if (steps.isEmpty()) { status.text = "فرمانی وجود ندارد"; return }
+        steps.forEachIndexed { i, step ->
+            handler.postDelayed({
+                val result = if (step.contains("باز کن")) openApp(step) else "این مرحله پشتیبانی نمی‌شود"
+                addMessage("مرحله " + (i + 1) + ": " + result)
+            }, i * 1500L)
+        }
+    }
+    private fun requestReply(text: String) {
+        val address = prefs.getString("endpoint", "").orEmpty()
+        status.text = "در انتظار پاسخ سرویس"
+        Thread {
+            var conn: HttpsURLConnection? = null
+            try {
+                conn = URL(address).openConnection() as HttpsURLConnection
+                conn.requestMethod = "POST"
+                conn.connectTimeout = 15000; conn.readTimeout = 30000
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.doOutput = true
+                conn.outputStream.bufferedWriter().use { it.write(JSONObject().put("message", text).toString()) }
+                if (conn.responseCode !in 200..299) throw IllegalStateException("HTTP " + conn.responseCode)
+                val reply = JSONObject(conn.inputStream.bufferedReader().use { it.readText() }).optString("reply").take(10000)
+                if (reply.isBlank()) throw IllegalStateException("پاسخ خالی")
+                runOnUiThread { if (!isFinishing) { addMessage("دستیار: " + reply); status.text = "پاسخ سرویس"; if (voiceReady) tts?.speak(reply, TextToSpeech.QUEUE_FLUSH, null, "reply") } }
+            } catch (e: Exception) {
+                runOnUiThread { if (!isFinishing) status.text = "خطای سرویس: " + (e.message ?: "نامشخص") }
+            } finally { conn?.disconnect() }
+        }.start()
     }
 
     private fun listen() {
