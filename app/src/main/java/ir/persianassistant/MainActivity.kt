@@ -56,6 +56,8 @@ class MainActivity : Activity() {
     private val modelFile by lazy { File(filesDir, "persian-brain.gguf") }
     private var importingModel = false
     private var localBusy = false
+    private var modelDownloadActive = false
+    private var pendingPromptAfterDownload: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -183,20 +185,27 @@ class MainActivity : Activity() {
         scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
     }
     private fun tools() {
+        val installed = ModelManager.isInstalled(filesDir)
         val items=arrayOf(
-            "نصب مغز آفلاین (GGUF)","مرورگر داخلی","شروع گوش‌دادن پیوسته",
+            if (installed) "مغز آفلاین نصب شده — بررسی/دانلود مجدد" else "دانلود مغز هوشمند آفلاین (۱٫۲۸ گیگابایت)",
+            "انتخاب فایل مدل GGUF از گوشی",
+            "مرورگر داخلی","شروع گوش‌دادن پیوسته",
             "توقف گوش‌دادن","تنظیم سرویس هوش مصنوعی","نمایش صفحه",
             "توقف نمایش صفحه","پاک‌کردن تاریخچه","مجوزها","اشتراک متن",
-            "دست مجازی: " + if (VirtualHand.isEnabled()) "فعال" else "فعال‌سازی دسترسی"
+            "دست مجازی: " + if (VirtualHand.isEnabled()) "فعال" else "فعال‌سازی دسترسی",
+            "وضعیت مغز و فضای ذخیره‌سازی"
         )
-        android.app.AlertDialog.Builder(this).setTitle("ابزارها و تنظیمات").setItems(items) { _, i ->
+        android.app.AlertDialog.Builder(this).setTitle("مغز و ابزارهای دستیار").setItems(items) { _, i ->
             when(i) {
-                0 -> importModel()
-                10 -> startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                else -> oldTool(i - 1)
+                0 -> confirmBrainDownload()
+                1 -> importModel()
+                11 -> startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                12 -> showBrainStatus()
+                else -> oldTool(i - 2)
             }
         }.show()
     }
+
     private fun oldTool(i: Int) {
         when(i) {
             0 -> internalBrowser()
@@ -209,6 +218,130 @@ class MainActivity : Activity() {
             7 -> showSetup()
             8 -> share()
         }
+    }
+
+    private fun showBrainStatus() {
+        val installed = ModelManager.isInstalled(filesDir)
+        val model = ModelManager.modelFile(filesDir)
+        val free = filesDir.usableSpace / 1_000_000_000.0
+        val message = buildString {
+            append(if (installed) "مغز هوشمند آفلاین نصب شده است." else "مغز هوشمند هنوز نصب نشده است.")
+            append("\\nمدل: Qwen3-1.7B Q4_K_M")
+            append("\\nاندازه مدل: ۱٫۲۸ گیگابایت")
+            if (model.exists()) append("\\nحجم فایل فعلی: %.2f گیگابایت".format(model.length() / 1_000_000_000.0))
+            append("\\nفضای آزاد پارتیشن برنامه: %.2f گیگابایت".format(free))
+            append("\\nپردازش: کاملاً محلی پس از نصب مدل")
+        }
+        android.app.AlertDialog.Builder(this).setTitle("وضعیت مغز").setMessage(message)
+            .setPositiveButton("باشه", null)
+            .setNeutralButton("دانلود/نصب مغز") { _, _ -> confirmBrainDownload() }.show()
+    }
+
+    private fun confirmBrainDownload(promptAfterInstall: String? = null) {
+        if (modelDownloadActive) {
+            if (!promptAfterInstall.isNullOrBlank()) pendingPromptAfterDownload = promptAfterInstall
+            status.text = "دانلود مغز در حال انجام است."
+            return
+        }
+        if (localBusy || importingModel) {
+            status.text = "تا پایان عملیات فعلی صبر کن."
+            return
+        }
+        if (ModelManager.isInstalled(filesDir)) {
+            status.text = "مغز هوشمند آفلاین نصب و آماده است."
+            if (!promptAfterInstall.isNullOrBlank()) requestLocal(promptAfterInstall)
+            return
+        }
+        pendingPromptAfterDownload = promptAfterInstall
+        android.app.AlertDialog.Builder(this)
+            .setTitle("نصب مغز هوشمند آفلاین")
+            .setMessage(
+                "مدل زبانی واقعی Qwen3-1.7B با حجم ۱٫۲۸ گیگابایت دریافت می‌شود.\\n\\n" +
+                "پس از نصب، پاسخ‌گویی روی خود گوشی و بدون اتصال به سرویس هوش مصنوعی انجام می‌شود. " +
+                "برای دانلود، اینترنت پایدار و فضای خالی کافی لازم است؛ وای‌فای پیشنهاد می‌شود. " +
+                "دانلود قابل ادامه است و فایل با SHA-256 بررسی می‌شود."
+            )
+            .setNegativeButton("فعلاً نه", null)
+            .setPositiveButton("شروع دانلود ۱٫۲۸ گیگابایتی") { _, _ -> downloadBrainModel() }
+            .show()
+    }
+
+    private fun downloadBrainModel() {
+        if (modelDownloadActive || localBusy || importingModel) return
+        modelDownloadActive = true
+        LocalBrain.unload()
+
+        val progressText = TextView(this).apply {
+            text = "در حال اتصال به مخزن رسمی مدل..."
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(20, 18, 20, 18)
+        }
+        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 1000
+            progress = 0
+            setPadding(20, 8, 20, 12)
+        }
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(24, 12, 24, 8)
+            addView(progressText)
+            addView(progressBar, LinearLayout.LayoutParams(-1, 64))
+        }
+        val dialog = android.app.AlertDialog.Builder(this)
+            .setTitle("دریافت مغز آفلاین")
+            .setView(panel)
+            .setNegativeButton("لغو دانلود", null)
+            .create()
+        dialog.setCancelable(false)
+        dialog.setOnShowListener {
+            dialog.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
+                ModelManager.cancel()
+                progressText.text = "در حال توقف امن دانلود؛ بخش دریافت‌شده برای ادامه نگه داشته می‌شود..."
+            }
+        }
+        dialog.show()
+
+        Thread {
+            var error: String? = null
+            var installed = false
+            try {
+                val file = ModelManager.download(filesDir) { current, total ->
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed && dialog.isShowing) {
+                            val percent = if (total > 0L) ((current * 1000L) / total).toInt().coerceIn(0, 1000) else 0
+                            progressBar.progress = percent
+                            progressText.text = "%d%%  •  %.2f از ۱٫۲۸ گیگابایت".format(
+                                percent / 10,
+                                current / 1_000_000_000.0
+                            )
+                        }
+                    }
+                }
+                LocalBrain.unload()
+                installed = file.isFile && ModelManager.isInstalled(filesDir)
+                if (!installed) error = "مدل نصب شد اما بررسی نهایی فایل موفق نبود."
+            } catch (e: Exception) {
+                error = e.message ?: "دانلود مغز ناموفق بود."
+            }
+            runOnUiThread {
+                modelDownloadActive = false
+                if (!isFinishing && !isDestroyed) {
+                    if (dialog.isShowing) dialog.dismiss()
+                    if (installed) {
+                        status.text = "مغز ۱٫۲۸ گیگابایتی نصب شد؛ آمادهٔ پاسخ‌گویی آفلاین است."
+                        Toast.makeText(this, "مغز هوشمند آفلاین نصب شد.", Toast.LENGTH_LONG).show()
+                        val pending = pendingPromptAfterDownload
+                        pendingPromptAfterDownload = null
+                        if (!pending.isNullOrBlank()) requestLocal(pending)
+                    } else {
+                        status.text = error ?: "دانلود کامل نشد؛ می‌توانی دوباره ادامه بدهی."
+                        Toast.makeText(this, status.text, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }.start()
     }
 
     private fun configureBrain() {
