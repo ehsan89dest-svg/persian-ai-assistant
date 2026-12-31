@@ -38,6 +38,12 @@ class VirtualHand : AccessibilityService() {
             return true
         }
 
+        fun perform(action: String, value: String = "", callback: (String) -> Unit): Boolean {
+            val service = instance ?: return false
+            main.post { service.performUserAction(action, value, callback) }
+            return true
+        }
+
         fun stop(): Boolean {
             val service = instance ?: return false
             main.post { service.cancel("عملیات لغو شد؛ پیام ارسال نشد.") }
@@ -88,6 +94,55 @@ class VirtualHand : AccessibilityService() {
         if (instance === this) instance = null
         cancel("سرویس دسترس‌پذیری بسته شد.")
         super.onDestroy()
+    }
+
+    private fun performUserAction(action: String, value: String, cb: (String) -> Unit) {
+        if (stage != Stage.IDLE) {
+            cb("دست مجازی مشغول عملیات دیگری است.")
+            return
+        }
+        val result = when (action) {
+            "back" -> if (performGlobalAction(GLOBAL_ACTION_BACK)) "بازگشت انجام شد." else "بازگشت ممکن نشد."
+            "home" -> if (performGlobalAction(GLOBAL_ACTION_HOME)) "به صفحه اصلی گوشی رفتی." else "رفتن به خانه ممکن نشد."
+            "scroll_down", "scroll_up" -> {
+                val root = rootInActiveWindow
+                val scrollable = root?.let { allNodes(it).firstOrNull { node -> node.isVisibleToUser && node.isScrollable } }
+                val direction = if (action == "scroll_down") AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                if (scrollable?.performAction(direction) == true) "پیمایش صفحه انجام شد." else "عنصر قابل پیمایش پیدا نشد."
+            }
+            "tap" -> {
+                val query = normalize(value)
+                if (query.isBlank()) "نام دکمه مشخص نیست."
+                else {
+                    val root = rootInActiveWindow
+                    val matches = root?.let { allNodes(it).filter { node ->
+                        node.isVisibleToUser && (
+                            normalize(node.text?.toString().orEmpty()) == query ||
+                            normalize(node.contentDescription?.toString().orEmpty()) == query
+                        )
+                    } }.orEmpty()
+                    when {
+                        matches.isEmpty() -> "عنصر «$value» در صفحه پیدا نشد."
+                        matches.size > 1 -> "چند عنصر با نام «$value» پیدا شد؛ نام دقیق‌تری بگو."
+                        click(matches.first()) -> "روی «$value» زده شد."
+                        else -> "عنصر پیدا شد اما لمس آن انجام نشد."
+                    }
+                }
+            }
+            "type" -> {
+                val text = value
+                val root = rootInActiveWindow
+                val editors = root?.let { allNodes(it).filter { node -> node.isVisibleToUser && node.isEnabled && node.isEditable && node.isFocused } }.orEmpty()
+                when {
+                    text.isBlank() -> "متن برای تایپ خالی است."
+                    editors.size != 1 -> "یک کادر متنی فعال و مشخص پیدا نشد؛ ابتدا کادر موردنظر را لمس کن."
+                    setText(editors.first(), text) -> "متن در کادر فعال نوشته شد؛ هنوز ارسال نشده است."
+                    else -> "نوشتن متن در کادر فعال ممکن نشد."
+                }
+            }
+            else -> "این فرمان دست مجازی پشتیبانی نمی‌شود."
+        }
+        cb(result)
     }
 
     private fun begin(person: String, body: String, cb: (String) -> Unit) {
