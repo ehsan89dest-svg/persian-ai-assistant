@@ -125,6 +125,7 @@ class MainActivity : Activity() {
         input = EditText(this).apply { hint = "فرمان یا پرسش فارسی"; setSingleLine(false) }
         r.addView(input)
         r.addView(button("ارسال") { send() })
+        r.addView(button("مرورگر داخلی") { internalBrowser() })
         mic = button("🎙 فرمان صوتی") { listen() }
         r.addView(mic)
         r.addView(button("شروع گوش‌دادن پیوسته") { startContinuous() })
@@ -143,6 +144,22 @@ class MainActivity : Activity() {
         scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
     }
 
+    private fun internalBrowser() {
+        val web = android.webkit.WebView(this)
+        val address = EditText(this).apply { hint = "آدرس HTTPS"; setSingleLine(true); setText("https://") }
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        panel.addView(address)
+        panel.addView(button("برو") {
+            val url = address.text.toString().trim()
+            if (url.startsWith("https://", ignoreCase = true)) web.loadUrl(url)
+            else Toast.makeText(this, "فقط آدرس HTTPS مجاز است", Toast.LENGTH_SHORT).show()
+        })
+        panel.addView(web, LinearLayout.LayoutParams(-1, 0, 1f))
+        val dialog = android.app.AlertDialog.Builder(this).setTitle("مرورگر داخلی").setView(panel).setPositiveButton("بستن", null).create()
+        dialog.setOnDismissListener { web.stopLoading(); web.destroy() }
+        dialog.show()
+    }
+
     private fun send() {
         val text = input.text.toString().trim()
         if (text.isEmpty()) { status.text = "ابتدا متن وارد کنید"; return }
@@ -150,7 +167,7 @@ class MainActivity : Activity() {
         input.text.clear()
         val normalized = text.replace("ي", "ی").replace("ك", "ک")
         if (normalized.contains(" سپس ")) { runSequence(normalized); return }
-        if (prefs.getString("endpoint", "").orEmpty().startsWith("https://") && !normalized.contains("سلام") && !normalized.contains("ساعت") && !normalized.contains("تاریخ") && !normalized.contains("باز کن") && !normalized.contains("توقف گوش")) { requestReply(text); return }
+        if (prefs.getString("endpoint", "").orEmpty().startsWith("https://") && !normalized.startsWith("باز کن ") && !normalized.endsWith(" را باز کن") && !normalized.startsWith("توقف گوش")) { requestReply(text); return }
         val reply = when {
             normalized.contains("توقف گوش دادن") || normalized.contains("توقف گوش‌دادن") -> { stopContinuous(); "گوش‌دادن متوقف شد" }
             normalized.startsWith("باز کن ") || normalized.endsWith(" را باز کن") -> openApp(normalized)
