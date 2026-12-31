@@ -313,13 +313,19 @@ class VirtualHand : AccessibilityService() {
                 !looksLikeSearch(node)
         }
         // Prefer fields explicitly identified as message composers.
-        return candidates.firstOrNull { node ->
+        val explicit = candidates.filter { node ->
             val id = node.viewIdResourceName.orEmpty().lowercase()
             val hint = node.hintText?.toString().orEmpty()
             id.contains("message") || id.contains("composer") ||
                 id.contains("chat_input") || id.contains("input_message") ||
                 hint.contains("پیام") || hint.contains("message", true)
-        } ?: if (sendAvailable && candidates.size == 1) candidates.first() else null
+        }
+        return when {
+            explicit.size == 1 -> explicit.first()
+            explicit.size > 1 -> null
+            sendAvailable && candidates.size == 1 -> candidates.first()
+            else -> null
+        }
     }
 
     private fun looksLikeSearch(node: AccessibilityNodeInfo): Boolean {
@@ -330,8 +336,10 @@ class VirtualHand : AccessibilityService() {
             hint.contains("search") || label.contains("جست")
     }
 
-    private fun findSendButton(root: AccessibilityNodeInfo): AccessibilityNodeInfo? =
-        allNodes(root).firstOrNull { isSendControl(it) && it.isEnabled }
+    private fun findSendButton(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val matches = allNodes(root).filter { it.isVisibleToUser && isSendControl(it) && it.isEnabled }
+        return if (matches.size == 1) matches.first() else null
+    }
 
     private fun isSendControl(node: AccessibilityNodeInfo): Boolean {
         val label = listOfNotNull(
@@ -382,7 +390,7 @@ class VirtualHand : AccessibilityService() {
         )
 
     private fun normalize(value: String): String =
-        value.replace('ي', 'ی').replace('ك', 'ک').trim()
+        value.replace('ي', 'ی').replace('ك', 'ک').trim().lowercase()
 
     private fun returnToAssistant(result: String) {
         try {
