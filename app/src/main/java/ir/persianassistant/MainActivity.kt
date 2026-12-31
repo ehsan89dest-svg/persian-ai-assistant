@@ -183,27 +183,34 @@ class MainActivity : Activity() {
         scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
     }
     private fun tools() {
-        val items=arrayOf("نصب مغز آفلاین (GGUF)","مرورگر داخلی","شروع گوش‌دادن پیوسته","توقف گوش‌دادن","تنظیم سرویس هوش مصنوعی","نمایش صفحه","توقف نمایش صفحه","پاک‌کردن تاریخچه","مجوزها","اشتراک متن")
+        val items=arrayOf(
+            "نصب مغز آفلاین (GGUF)","مرورگر داخلی","شروع گوش‌دادن پیوسته",
+            "توقف گوش‌دادن","تنظیم سرویس هوش مصنوعی","نمایش صفحه",
+            "توقف نمایش صفحه","پاک‌کردن تاریخچه","مجوزها","اشتراک متن",
+            "دست مجازی: " + if (VirtualHand.isEnabled()) "فعال" else "فعال‌سازی دسترسی"
+        )
         android.app.AlertDialog.Builder(this).setTitle("ابزارها و تنظیمات").setItems(items) { _, i ->
             when(i) {
                 0 -> importModel()
+                10 -> startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
                 else -> oldTool(i - 1)
             }
         }.show()
     }
     private fun oldTool(i: Int) {
         when(i) {
-                0 -> internalBrowser()
-                1 -> startContinuous()
-                2 -> stopContinuous()
-                3 -> configureBrain()
-                4 -> startActivityForResult(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent(),screenRequest)
-                5 -> { stopService(Intent(this,ScreenService::class.java)); preview?.setImageDrawable(null) }
-                6 -> { messages.clear(); saveHistory(); refreshHistory() }
-                7 -> showSetup()
-                8 -> share()
+            0 -> internalBrowser()
+            1 -> startContinuous()
+            2 -> stopContinuous()
+            3 -> configureBrain()
+            4 -> startActivityForResult(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent(),screenRequest)
+            5 -> { stopService(Intent(this,ScreenService::class.java)); preview?.setImageDrawable(null) }
+            6 -> { messages.clear(); saveHistory(); refreshHistory() }
+            7 -> showSetup()
+            8 -> share()
         }
     }
+
     private fun configureBrain() {
         val field=EditText(this).apply { hint="https://..."; setText(prefs.getString("endpoint","")) }
         android.app.AlertDialog.Builder(this).setTitle("آدرس سرویس گفتگو").setView(field).setNegativeButton("لغو",null).setPositiveButton("ذخیره") { _,_ ->
@@ -236,7 +243,7 @@ class MainActivity : Activity() {
         input.text.clear()
         val normalized = text.replace("ي", "ی").replace("ك", "ک")
         if (normalized == "بس کن" || normalized == "توقف دست مجازی") { status.text = if (VirtualHand.stop()) "درخواست توقف ثبت شد" else "دست مجازی فعال نیست"; return }
-        if (normalized.contains("بله") && (normalized.contains("پیام") || normalized.contains("بگو"))) { handMessage(normalized); return }
+        if (normalized.contains("بله") && (normalized.contains("پیام") || normalized.contains("بگو") || normalized.contains("بنویس"))) { handMessage(normalized); return }
         if (normalized.contains(" سپس ")) { runSequence(normalized); return }
         if (!normalized.startsWith("باز کن ") && !normalized.endsWith(" را باز کن") && !normalized.startsWith("توقف گوش")) { requestLocal(text); return }
         val reply = when {
@@ -253,25 +260,43 @@ class MainActivity : Activity() {
     }
 
     private fun handMessage(command: String) {
-        val match = Regex("(?:به|برای)\\\\s+(.+?)\\\\s+(?:در|توی)\\\\s+بله.*?(?:بگو|بنویس)\\\\s+(.+)").find(command)
-            ?: Regex("(?:برو\\\\s+)?(?:به|برای)\\\\s+(.+?)\\\\s+(?:در|توی)\\\\s+بله\\\\s+پیام\\\\s+بفرست[:،]?\\\\s+(.+)").find(command)
-        if (match == null) { status.text = "مثال: به علی در بله بگو سلام"; return }
-        val person = match.groupValues[1].trim()
-        val body = match.groupValues[2].trim().trim('"','«','»')
-        status.text = "دست مجازی در حال آماده‌سازی پیام..."
+        val normalized = command.replace('ي', 'ی').replace('ك', 'ک').trim()
+            .removePrefix("برو ").trim()
+        val patterns = listOf(
+            Regex("""^(?:به|برای)\\s+(.+?)\\s+(?:در|توی)\\s+بله\\s+(?:بگو|بنویس|پیام\\s+بده|پیام\\s+بفرست)\\s*[:،]?\\s*(.+)$"""),
+            Regex("""^(?:به|برای)\\s+(.+?)\\s+در\\s+بله\\s+(?:بگو|پیام\\s+بده)\\s*[:،]?\\s*(.+)$""")
+        )
+        val match = patterns.firstNotNullOfOrNull { it.find(normalized) }
+        if (match == null) {
+            status.text = "نام مخاطب یا متن پیام مشخص نیست. مثال: برو به علی در بله پیام بده: سلام"
+            return
+        }
+        val person = match.groupValues[1].trim().trim('«', '»', '"')
+        val body = match.groupValues[2].trim().trim('«', '»', '"')
+        if (person.isBlank() || body.isBlank()) {
+            status.text = "نام مخاطب و متن پیام را کامل بگو."
+            return
+        }
+        status.text = "در حال بازکردن بله؛ گفتگو را خودت انتخاب کن..."
         if (!VirtualHand.message(person, body) { result ->
             if (!isFinishing && !isDestroyed) {
                 status.text = result
                 addMessage("دست مجازی: " + result)
-                if (result.startsWith("پیام برای")) {
-                    android.app.AlertDialog.Builder(this).setTitle("تأیید ارسال")
-                        .setMessage(result).setNegativeButton("لغو") { _, _ -> VirtualHand.stop() }
-                        .setPositiveButton("ارسال") { _, _ -> VirtualHand.confirm() }
-                        .setOnCancelListener { VirtualHand.stop() }.show()
+                if (result.startsWith("پیام آماده بازبینی است")) {
+                    android.app.AlertDialog.Builder(this)
+                        .setTitle("بازبینی پیش از ارسال")
+                        .setMessage(result + "\\n\\nتوجه: دستیار نام مخاطب را مستقلاً تأیید نمی‌کند. فقط پس از بررسی گفتگوی بازشده در بله، ارسال را تأیید کن.")
+                        .setNegativeButton("لغو؛ ارسال نشود") { _, _ -> VirtualHand.stop() }
+                        .setPositiveButton("مخاطب و متن درست است؛ ارسال شود") { _, _ ->
+                            if (VirtualHand.confirm()) status.text = "در حال ارسال و بررسی نتیجه..."
+                            else status.text = "مرحله تأیید دیگر فعال نیست."
+                        }
+                        .setOnCancelListener { VirtualHand.stop() }
+                        .show()
                 }
             }
         }) {
-            status.text = "ابتدا دست مجازی را در تنظیمات دسترس‌پذیری فعال کنید"
+            status.text = "ابتدا دست مجازی را در تنظیمات دسترس‌پذیری فعال کن."
             startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
     }
