@@ -482,7 +482,7 @@ class MainActivity : Activity() {
         try {
             startActivityForResult(
                 Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                    type = "application/octet-stream"
+                    type = "*/*"
                     addCategory(Intent.CATEGORY_OPENABLE)
                 },
                 77
@@ -498,9 +498,15 @@ class MainActivity : Activity() {
             confirmBrainDownload(text)
             return
         }
+        val memoryInfo = android.app.ActivityManager.MemoryInfo()
+        (getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager).getMemoryInfo(memoryInfo)
+        if (memoryInfo.availMem < 450L * 1024L * 1024L) {
+            status.text = "RAM آزاد گوشی کم است؛ برنامه‌های اضافی را ببند و دوباره تلاش کن."
+            return
+        }
         localBusy = true
         status.text = "مغز محلی در حال تحلیل درخواست است..."
-        val context = messages.dropLast(1).takeLast(10).joinToString("\n").takeLast(4000)
+        val context = messages.dropLast(1).takeLast(8).joinToString("\n").takeLast(2800)
         Thread {
             val reply = try {
                 LocalBrain.reply(modelFile, context, text)
