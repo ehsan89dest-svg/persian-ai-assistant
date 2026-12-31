@@ -337,7 +337,9 @@ class MainActivity : Activity() {
                 override fun onEvent(eventType: Int, params: Bundle?) {}
                 override fun onError(error: Int) {
                     listeningNow = false
-                    if (listening && error != SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS && error != SpeechRecognizer.ERROR_CLIENT) handler.postDelayed({ restartListening() }, if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 2500 else 1200)
+                    if (oneShot) { oneShot = false; stopContinuous(); status.text = "گفتار دریافت نشد؛ دوباره تلاش کنید" }
+                    else if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS || error == SpeechRecognizer.ERROR_CLIENT) { stopContinuous(); status.text = "گوش‌دادن متوقف شد؛ مجوز یا سرویس را بررسی کنید" }
+                    else if (listening) handler.postDelayed({ restartListening() }, if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 2500 else 1200)
                 }
                 override fun onResults(results: Bundle?) {
                     listeningNow = false
