@@ -1,1 +1,3 @@
-<resources><string name="virtual_hand_description">خواندن عناصر صفحه بله برای آماده‌سازی پیام و ارسال پس از تأیید شما</string></resources>
+<resources>
+    <string name="virtual_hand_description">برای اجرای فرمان‌های دست مجازی، عناصر رابط کاربری بله را روی دستگاه می‌خواند تا پیام را آماده کند. مخاطب را خودت انتخاب می‌کنی و ارسال فقط پس از تأیید جداگانه انجام می‌شود.</string>
+</resources>
