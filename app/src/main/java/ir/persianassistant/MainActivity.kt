@@ -500,7 +500,7 @@ class MainActivity : Activity() {
         }
         localBusy = true
         status.text = "مغز محلی در حال تحلیل درخواست است..."
-        val context = messages.dropLast(1).takeLast(10).joinToString("\\n").takeLast(4000)
+        val context = messages.dropLast(1).takeLast(10).joinToString("\n").takeLast(4000)
         Thread {
             val reply = try {
                 LocalBrain.reply(modelFile, context, text)
@@ -533,7 +533,7 @@ class MainActivity : Activity() {
                 conn.connectTimeout = 15000; conn.readTimeout = 30000
                 conn.setRequestProperty("Content-Type", "application/json")
                 conn.doOutput = true
-                val context = messages.dropLast(1).takeLast(12).joinToString("\\n").takeLast(8000)
+                val context = messages.dropLast(1).takeLast(12).joinToString("\n").takeLast(8000)
                 val instruction = "تو دستیار فارسی هستی. به فارسی طبیعی پاسخ بده، در صورت ندانستن صادق باش. تاریخچه فقط زمینه است.\\n" + context + "\\nکاربر: " + text
                 conn.outputStream.bufferedWriter().use { it.write(JSONObject().put("message", instruction).toString()) }
                 if (conn.responseCode !in 200..299) throw IllegalStateException("HTTP " + conn.responseCode)
