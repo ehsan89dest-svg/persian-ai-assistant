@@ -311,8 +311,10 @@ class MainActivity : Activity() {
                         .setMessage(result + "\n\nتوجه: نام مخاطب به‌صورت خودکار جست‌وجو و انتخاب شده است؛ نام نمایش‌داده‌شده و متن پیام را یک بار بررسی کن و فقط در صورت درست بودن تأیید کن.")
                         .setNegativeButton("لغو؛ ارسال نشود") { _, _ -> VirtualHand.stop() }
                         .setPositiveButton("مخاطب و متن درست است؛ ارسال شود") { _, _ ->
-                            if (VirtualHand.confirm()) status.text = "در حال ارسال و بررسی نتیجه..."
-                            else status.text = "مرحله تأیید دیگر فعال نیست."
+                            if (VirtualHand.confirm()) {
+                                status.text = "در حال ارسال و بررسی نتیجه..."
+                                finish()
+                            } else status.text = "مرحله تأیید دیگر فعال نیست."
                         }
                         .setOnCancelListener { VirtualHand.stop() }
                         .show()
