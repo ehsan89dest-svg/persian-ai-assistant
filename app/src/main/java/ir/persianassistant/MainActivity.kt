@@ -41,6 +41,7 @@ class MainActivity : Activity() {
     private val screenRequest = 21
     private var preview: ImageView? = null
     private var endpoint: EditText? = null
+    private var frameTask: Runnable? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -114,9 +115,11 @@ class MainActivity : Activity() {
         r.addView(button("توقف نمایش صفحه") { stopService(Intent(this, ScreenService::class.java)); preview?.setImageDrawable(null) })
         preview = ImageView(this).apply { adjustViewBounds = true }
         r.addView(preview, LinearLayout.LayoutParams(-1, 240))
+        frameTask?.let { handler.removeCallbacks(it) }
         val updateFrame = object : Runnable {
             override fun run() { if (preview != null) { preview?.setImageBitmap(ScreenService.frame); handler.postDelayed(this, 1000) } }
         }
+        frameTask = updateFrame
         handler.post(updateFrame)
         val scroll = ScrollView(this)
         history = label("")
@@ -288,7 +291,7 @@ class MainActivity : Activity() {
                 override fun onEvent(eventType: Int, params: Bundle?) {}
                 override fun onError(error: Int) {
                     listeningNow = false
-                    if (listening) handler.postDelayed({ restartListening() }, if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 2500 else 1200)
+                    if (listening && error != SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS && error != SpeechRecognizer.ERROR_CLIENT) handler.postDelayed({ restartListening() }, if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 2500 else 1200)
                 }
                 override fun onResults(results: Bundle?) {
                     listeningNow = false
@@ -325,8 +328,9 @@ class MainActivity : Activity() {
     }
     private fun stopContinuous() {
         listening = false; listeningNow = false; awake = false
-        handler.removeCallbacksAndMessages(null)
-        recognizer?.destroy(); recognizer = null
+        
+        try { recognizer?.cancel(); recognizer?.destroy() } catch (_: Exception) {}
+        recognizer = null
         if (::status.isInitialized) status.text = "گوش‌دادن متوقف شد"
     }
 
