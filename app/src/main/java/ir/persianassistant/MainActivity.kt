@@ -17,6 +17,13 @@ import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.view.Gravity
+import android.view.View
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RadialGradient
+import android.graphics.Shader
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.widget.*
 import org.json.JSONArray
 import java.util.Locale
@@ -55,16 +62,38 @@ class MainActivity : Activity() {
         if (prefs.getBoolean("setup", false)) showChat() else showSetup()
     }
 
+    private fun surface(color: Int, radius: Float = 28f) = GradientDrawable().apply { setColor(color); cornerRadius = radius }
+    private inner class Orb : View(this@MainActivity) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        init { contentDescription = "گوی فرمان صوتی"; setOnClickListener { startContinuous() } }
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val cx=width/2f; val cy=height/2f; val t=System.currentTimeMillis()/1000f
+            val radius=minOf(width,height)*0.29f
+            for(i in 0..2) {
+                paint.style=Paint.Style.STROKE; paint.strokeWidth=1.5f; paint.color=Color.argb(110,180+i*20,184+i*18,190+i*15)
+                canvas.save(); canvas.rotate(t*(20+i*13),cx,cy)
+                canvas.drawOval(cx-radius*(1.25f+i*.13f),cy-radius*(.72f+i*.13f),cx+radius*(1.25f+i*.13f),cy+radius*(.72f+i*.13f),paint)
+                canvas.restore()
+            }
+            val pulse=if(listening) 1f+0.06f*kotlin.math.sin(t*5) else 1f
+            val r=radius*pulse; paint.style=Paint.Style.FILL
+            paint.shader=RadialGradient(cx-r*.25f,cy-r*.3f,r*1.5f,intArrayOf(Color.WHITE,0xffaeb2bc.toInt(),0xff292b33.toInt()),null,Shader.TileMode.CLAMP)
+            canvas.drawCircle(cx,cy,r,paint); paint.shader=null
+            if(isAttachedToWindow) postInvalidateDelayed(33)
+        }
+    }
     private fun label(s: String, size: Float = 17f) = TextView(this).apply {
         text = s; textSize = size; setTextColor(-1); gravity = Gravity.RIGHT
     }
     private fun button(s: String, action: () -> Unit) = Button(this).apply {
-        text = s; setOnClickListener { action() }
+        text = s; setTextColor(Color.WHITE); textSize=14f; isAllCaps=false; background=surface(0xff292b33.toInt(),24f); setOnClickListener { action() }
     }
     private fun layout(): LinearLayout {
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(24, 32, 24, 24)
+            setPadding(28, 32, 28, 24)
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
             setBackgroundColor(0xff151515.toInt())
         }
         setContentView(root)
@@ -101,50 +130,60 @@ class MainActivity : Activity() {
     private fun showChat() {
         setupVisible = false
         val r = layout()
-        r.addView(label("دستیار هوشمند فارسی", 26f))
-        status = label("آماده")
+        val header=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
+        header.addView(label("دستیار هوشمند فارسی",25f),LinearLayout.LayoutParams(0,-2,1f))
+        header.addView(button("☰") { tools() },LinearLayout.LayoutParams(90,90))
+        r.addView(header)
+        val orb=Orb()
+        r.addView(orb,LinearLayout.LayoutParams(-1,220))
+        status=label("آماده شنیدن دستور شما",15f).apply { gravity=Gravity.CENTER; setTextColor(0xffbfc3ce.toInt()) }
         r.addView(status)
-        endpoint = EditText(this).apply { hint = "آدرس HTTPS سرویس گفتگو"; setText(prefs.getString("endpoint", "")) }
-        r.addView(endpoint)
-        r.addView(button("ذخیره آدرس سرویس") {
-            val value = endpoint?.text.toString().trim()
-            if (value.isEmpty() || value.startsWith("https://")) { prefs.edit().putString("endpoint", value).apply(); status.text = "ذخیره شد" }
-            else status.text = "فقط HTTPS مجاز است"
-        })
-        r.addView(button("شروع نمایش صفحه") { startActivityForResult(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent(), screenRequest) })
-        r.addView(button("توقف نمایش صفحه") { stopService(Intent(this, ScreenService::class.java)); preview?.setImageDrawable(null) })
         preview = ImageView(this).apply { adjustViewBounds = true }
-        r.addView(preview, LinearLayout.LayoutParams(-1, 240))
+
         frameTask?.let { handler.removeCallbacks(it) }
         val updateFrame = object : Runnable {
             override fun run() { if (preview != null) { preview?.setImageBitmap(ScreenService.frame); handler.postDelayed(this, 1000) } }
         }
         frameTask = updateFrame
         handler.post(updateFrame)
-        val scroll = ScrollView(this)
-        history = label("")
+
+        val scroll=ScrollView(this).apply { isFillViewport=true }
+        history=label("").apply { setPadding(24,24,24,24); background=surface(0xff202127.toInt()); setTextIsSelectable(true) }
         scroll.addView(history)
-        r.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        input = EditText(this).apply { hint = "فرمان یا پرسش فارسی"; setSingleLine(false) }
-        r.addView(input)
-        r.addView(button("ارسال") { send() })
-        r.addView(button("مرورگر داخلی") { internalBrowser() })
-        mic = button("🎙 فرمان صوتی") { listen() }
-        r.addView(mic)
-        r.addView(button("شروع گوش‌دادن پیوسته") { startContinuous() })
-        r.addView(button("توقف گوش‌دادن") { stopContinuous() })
-        r.addView(button("ثبت پاسخ کپی‌شده") {
-            val clip = getSystemService(android.content.ClipboardManager::class.java)
-            val reply = clip.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim().orEmpty()
-            if (reply.isEmpty()) status.text = "پاسخی در کلیپ‌بورد نیست" else { addMessage("دستیار: $reply"); status.text = "پاسخ ثبت شد" }
-        })
-        r.addView(button("اشتراک متن با برنامه هوش مصنوعی") { share() })
-        r.addView(button("پاک‌کردن تاریخچه") {
-            messages.clear(); saveHistory(); refreshHistory()
-        })
-        r.addView(button("تنظیم مجوزها") { showSetup() })
+        r.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
+        input=EditText(this).apply { hint="دستور یا پرسش فارسی..."; setTextColor(Color.WHITE); setHintTextColor(0xffa0a3ad.toInt()); background=surface(0xff292b33.toInt()); setPadding(24,12,24,12) }
+        r.addView(input,LinearLayout.LayoutParams(-1,100))
+        val actions=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL }
+        actions.addView(button("ارسال") { send() },LinearLayout.LayoutParams(0,100,1f))
+        mic=button("🎙 گفتار") { listen() }
+        actions.addView(mic,LinearLayout.LayoutParams(0,100,1f))
+        r.addView(actions)
         refreshHistory()
         scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
+    }
+    private fun tools() {
+        val items=arrayOf("مرورگر داخلی","شروع گوش‌دادن پیوسته","توقف گوش‌دادن","تنظیم سرویس هوش مصنوعی","نمایش صفحه","توقف نمایش صفحه","پاک‌کردن تاریخچه","مجوزها","اشتراک متن")
+        android.app.AlertDialog.Builder(this).setTitle("ابزارها و تنظیمات").setItems(items) { _, i ->
+            when(i) {
+                0 -> internalBrowser()
+                1 -> startContinuous()
+                2 -> stopContinuous()
+                3 -> configureBrain()
+                4 -> startActivityForResult(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent(),screenRequest)
+                5 -> { stopService(Intent(this,ScreenService::class.java)); preview?.setImageDrawable(null) }
+                6 -> { messages.clear(); saveHistory(); refreshHistory() }
+                7 -> showSetup()
+                8 -> share()
+            }
+        }.show()
+    }
+    private fun configureBrain() {
+        val field=EditText(this).apply { hint="https://..."; setText(prefs.getString("endpoint","")) }
+        android.app.AlertDialog.Builder(this).setTitle("آدرس سرویس گفتگو").setView(field).setNegativeButton("لغو",null).setPositiveButton("ذخیره") { _,_ ->
+            val url=field.text.toString().trim()
+            if(url.isEmpty() || url.startsWith("https://")) prefs.edit().putString("endpoint",url).apply()
+            else Toast.makeText(this,"فقط HTTPS مجاز است",Toast.LENGTH_SHORT).show()
+        }.show()
     }
 
     private fun internalBrowser() {
