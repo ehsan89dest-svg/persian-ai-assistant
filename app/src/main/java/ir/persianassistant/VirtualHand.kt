@@ -113,7 +113,9 @@ class VirtualHand : AccessibilityService() {
             "tap" -> {
                 val query = normalize(value)
                 if (query.isBlank()) "نام دکمه مشخص نیست."
-                else {
+                else if (listOf("ارسال", "send", "پرداخت", "pay", "حذف", "delete", "پاک کردن", "خرید", "انتقال", "تایید", "تأیید").any { query.contains(it) }) {
+                    "این دکمه عملیات حساس انجام می‌دهد؛ برای جلوگیری از اجرای ناخواسته، لمس عمومی آن مجاز نیست."
+                } else {
                     val root = rootInActiveWindow
                     val matches = root?.let { allNodes(it).filter { node ->
                         node.isVisibleToUser && (
@@ -136,6 +138,7 @@ class VirtualHand : AccessibilityService() {
                 when {
                     text.isBlank() -> "متن برای تایپ خالی است."
                     editors.size != 1 -> "یک کادر متنی فعال و مشخص پیدا نشد؛ ابتدا کادر موردنظر را لمس کن."
+                    !editors.first().text.isNullOrBlank() && editors.first().text.toString() != text -> "کادر از قبل متن دارد؛ برای جلوگیری از جایگزینی، چیزی تغییر ندادم."
                     setText(editors.first(), text) -> "متن در کادر فعال نوشته شد؛ هنوز ارسال نشده است."
                     else -> "نوشتن متن در کادر فعال ممکن نشد."
                 }
