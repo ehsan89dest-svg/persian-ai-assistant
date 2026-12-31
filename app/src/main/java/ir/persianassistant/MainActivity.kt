@@ -2,6 +2,10 @@ package ir.persianassistant
 
 import android.Manifest
 import android.app.Activity
+import android.media.projection.MediaProjectionManager
+import org.json.JSONObject
+import java.net.URL
+import javax.net.ssl.HttpsURLConnection
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -34,6 +38,9 @@ class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("assistant", MODE_PRIVATE) }
     private val messages = mutableListOf<String>()
     private val voiceRequest = 20
+    private val screenRequest = 21
+    private var preview: ImageView? = null
+    private var endpoint: EditText? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -96,6 +103,21 @@ class MainActivity : Activity() {
         r.addView(label("دستیار هوشمند فارسی", 26f))
         status = label("آماده")
         r.addView(status)
+        endpoint = EditText(this).apply { hint = "آدرس HTTPS سرویس گفتگو"; setText(prefs.getString("endpoint", "")) }
+        r.addView(endpoint)
+        r.addView(button("ذخیره آدرس سرویس") {
+            val value = endpoint?.text.toString().trim()
+            if (value.isEmpty() || value.startsWith("https://")) { prefs.edit().putString("endpoint", value).apply(); status.text = "ذخیره شد" }
+            else status.text = "فقط HTTPS مجاز است"
+        })
+        r.addView(button("شروع نمایش صفحه") { startActivityForResult(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent(), screenRequest) })
+        r.addView(button("توقف نمایش صفحه") { stopService(Intent(this, ScreenService::class.java)); preview?.setImageDrawable(null) })
+        preview = ImageView(this).apply { adjustViewBounds = true }
+        r.addView(preview, LinearLayout.LayoutParams(-1, 240))
+        val updateFrame = object : Runnable {
+            override fun run() { if (preview != null) { preview?.setImageBitmap(ScreenService.frame); handler.postDelayed(this, 1000) } }
+        }
+        handler.post(updateFrame)
         val scroll = ScrollView(this)
         history = label("")
         scroll.addView(history)
@@ -161,6 +183,10 @@ class MainActivity : Activity() {
     @Deprecated("Platform recognition activity result")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == screenRequest && resultCode == RESULT_OK && data != null) {
+            try { startForegroundService(Intent(this, ScreenService::class.java).putExtra("data", data)); status.text = "نمایش صفحه در حال شروع" }
+            catch (_: Exception) { status.text = "شروع نمایش صفحه ممکن نشد" }
+        }
         if (requestCode == voiceRequest) {
             val result = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
             if (resultCode == RESULT_OK && !result.isNullOrBlank()) {
@@ -271,6 +297,6 @@ class MainActivity : Activity() {
         } catch (_: Exception) { messages.clear() }
     }
     override fun onDestroy() {
-        stopContinuous(); tts?.stop(); tts?.shutdown(); super.onDestroy()
+        preview = null; stopService(Intent(this, ScreenService::class.java)); stopContinuous(); tts?.stop(); tts?.shutdown(); super.onDestroy()
     }
 }
